@@ -103,12 +103,16 @@ export async function payments(ctx) {
   const open = (p) => {
     const actions = NEXT[p.status] || [];
     const d = formDialog({ title: `Payment · ${money(p.amount_cents, p.currency)}`, submitText: "Close", fields: [], onSave: async () => {},
-      extra: html`<dl class="kv"><dt>Invoice</dt><dd>${num(p.invoice_id)}</dd><dt>Client</dt><dd>${clientName(clients, p.client_id)}</dd><dt>Method</dt><dd>${titleCase(p.method || p.provider)}</dd><dt>Reference</dt><dd>${p.provider_reference || "—"}</dd><dt>Status</dt><dd>${titleCase(p.status)}</dd></dl>
+      extra: html`<dl class="kv"><dt>Invoice</dt><dd>${num(p.invoice_id)}</dd><dt>Client</dt><dd>${clientName(clients, p.client_id)}</dd><dt>Method</dt><dd>${titleCase(p.method || p.provider)}</dd><dt>Reference</dt><dd>${p.provider_reference || "—"}</dd>${p.gateway_mode ? html`<dt>Gateway mode</dt><dd>${p.gateway_mode === "sandbox" ? "Sandbox (test money)" : "Live"}</dd>` : ""}<dt>Status</dt><dd>${titleCase(p.status)}</dd></dl>
         ${actions.length ? html`<div class="row mt">${actions.map(([s, l]) => html`<button class="btn ${s === "refunded" || s === "failed" ? "btn-danger" : "btn-primary"} btn-sm" type="button" data-set="${s}">${l}</button>`)}</div>` : html`<p class="faint mt">No further changes are possible.</p>`}` });
     $$("[data-set]", d).forEach((b) => b.addEventListener("click", async () => {
       try { await q(db.rpc("set_payment_status", { p_payment_id: p.id, p_status: b.dataset.set })); d.close(); toast("Payment updated.", "ok"); bust(); ctx.reload(); } catch (e) { toast(adminError(e), "error"); }
     }));
   };
+  // Online payments the gateway has not confirmed yet. If Linkwa's webhook never arrived and the client never returned,
+  // the payment sits here until you check Linkwa and press "Mark paid" on it (or the daily job retires it after 14 days).
+  let stuck = [];
+  try { stuck = (await q(db.rpc("admin_stuck_payments"))) || []; } catch { /* older database without migration 0010 */ }
   const page = listPage({
     title: "Payments", sub: "Money received. Marking a payment paid settles its invoice.", rows, onOpen: open, emptyIcon: "payments", statuses: ["pending", "paid", "failed", "refunded"], statusOf: (r) => r.status,
     searchText: (r) => `${num(r.invoice_id)} ${clientName(clients, r.client_id)} ${r.provider_reference || ""} ${r.method || ""}`,
@@ -116,5 +120,8 @@ export async function payments(ctx) {
       { label: "Date", cell: (r) => fmtDate((r.paid_at || r.created_at).slice(0, 10)), hideM: true }, { label: "Amount", num: true, cell: (r) => money(r.amount_cents, r.currency) },
       { label: "Status", cell: (r) => html`<span class="pill ${r.status === "paid" ? "ok" : r.status === "pending" ? "info" : r.status === "failed" ? "danger" : ""}">${titleCase(r.status)}</span>` }],
   });
-  return { title: "Payments", ...page };
+  const banner = !stuck.length ? "" : html`<div class="alert warn" role="status"><strong>${stuck.length} online payment${stuck.length === 1 ? " is" : "s are"} waiting for confirmation.</strong>
+    Check each one in your Linkwa dashboard. If it was paid, open it below and press Mark paid.
+    <ul class="mt">${stuck.map((s) => html`<li>${s.invoice_number} · ${s.client_name} · ${money(s.amount_cents, s.currency)} · started ${fmtDate(String(s.created_at).slice(0, 10))}${s.gateway_mode === "sandbox" ? " (test)" : ""}</li>`)}</ul></div>`;
+  return { title: "Payments", ...page, html: html`${banner}${page.html}` };
 }

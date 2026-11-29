@@ -55,7 +55,7 @@ export async function render(ctx) {
         <section class="card"><div class="card-head"><h2>Services</h2></div>
           ${CORE.map(([type, label]) => { const st = serviceStatus(services, type);
             return html`<div class="svc"><span>${label}</span>${st ? html`<span class="pill ${tone("service", st)}">${st[0].toUpperCase() + st.slice(1)}</span>` : html`<span class="pill">Not subscribed</span>`}</div>`; })}
-          ${extra.map((s) => html`<div class="svc"><span>${s.name}</span><span class="pill ${tone("service", s.status)}">${s.status[0].toUpperCase() + s.status.slice(1)}</span></div>`)}
+          ${extra.map((s) => html`<div class="svc"><span>${s.name}${s.price_cents > 0 ? html` <span class="faint">· ${money(s.price_cents, s.currency)}${s.billing_cycle === "one_time" ? "" : " / " + s.billing_cycle.replace("ly", "")}</span>` : ""}</span><span class="pill ${tone("service", s.status)}">${s.status[0].toUpperCase() + s.status.slice(1)}</span></div>`)}
         </section>
 
         <section class="card"><div class="card-head"><h2>Website</h2><a class="link" href="#/websites">All websites</a></div>

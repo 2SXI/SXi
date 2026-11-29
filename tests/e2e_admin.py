@@ -45,6 +45,8 @@ def wait_for(page, pred, timeout=5.0):
 XSS = '<img src=x onerror="window.__pwn=1">'
 class AdminMock(Mock):
     def __init__(self):
+        self.mode = "sandbox"
+        self.stuck = [dict(payment_id="p1", invoice_id="i1", invoice_number="INV-0001", client_name="Arikho Suites", amount_cents=1500, currency="USD", created_at=iso(-1) if "iso" in globals() else "2026-11-28T10:00:00Z", gateway_mode="sandbox")]; self.live_key = False
         super().__init__()
         d = self.db
         d["profiles"] = [dict(id="u1", email="boss@sxidigital.com", full_name="Boss", phone=None, role="admin", client_id=None, is_active=True, created_at=iso(-300)),
@@ -66,8 +68,14 @@ class AdminMock(Mock):
         cors = {"access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*", "access-control-expose-headers": "*"}
         def send(code, body=None): return route.fulfill(status=code, headers=dict(cors, **({"content-type": "application/json"} if body is not None else {})), body=json.dumps(body) if body is not None else None)
         if m == "HEAD": return route.fulfill(status=200, headers=dict(cors, **{"content-range": "0-0/3"}))
+        if "/functions/v1/payment-status" in path:
+            return send(200, dict(mode=self.mode, config=dict(sandbox=dict(api_key=True, webhook_secret=True, kind="third-party"), live=dict(api_key=self.live_key, webhook_secret=self.live_key, kind="third-party"))))
         if "/rest/v1/rpc/" in path:
             fn = path.rsplit("/", 1)[1]; body = json.loads(request.post_data or "{}")
+            if fn == "payment_mode": return send(200, self.mode)
+            if fn == "admin_stuck_payments": return send(200, self.stuck)
+            if fn == "admin_set_payment_mode":
+                self.calls.append(("rpc", fn, body)); self.mode = body["p_mode"]; return send(200, self.mode)
             if fn in ("staff_approve_order", "staff_reject_order"):
                 self.calls.append(("rpc", fn, body)); return send(200, dict(client_id="c1", invoice_id="i1")) if fn == "staff_approve_order" else send(204)
             if fn in ("staff_link_user_by_email", "send_invoice", "mark_invoice_paid", "set_payment_status", "admin_update_profile"):
@@ -97,6 +105,8 @@ def run():
             for sec in ["clients", "services", "websites", "domains", "hosting", "email", "invoices", "renewals", "payments", "support", "servers", "activity", "team", "settings"]:
                 goto(page, sec); txt = page.inner_text("#view")
                 check(f"[{tag}] {sec} renders", len(txt) > 20 and "couldn't load" not in txt.lower(), txt[:120])
+            goto(page, "payments")
+            check(f"[{tag}] payments shows the stuck online payments banner", "waiting for confirmation" in page.inner_text("#view") and "INV-0001" in page.inner_text("#view"), page.inner_text("#view")[:200])
             if not mobile:
                 goto(page, "overview"); check("overview shows the income chart", page.query_selector("svg.chart rect.bar") is not None)
                 check("overview shows recent activity", "Recent activity" in page.inner_text("#view"))
@@ -156,6 +166,45 @@ def run():
                 check("approving takes you to the client to create their login", "/clients/c1" in page.url)
                 goto(page, "orders"); page.click("text=Old Order"); page.wait_for_selector("dialog .kv")
                 check("handled orders cannot be approved again", page.locator("dialog button:has-text('Approve')").count() == 0 and page.locator("dialog button:has-text('Reject')").count() == 0)
+                page.click("dialog [data-close]")
+                # ---- Online payments card (sandbox / live) ----
+                goto(page, "settings"); page.wait_for_selector("[data-paycard]")
+                check("settings shows the sandbox mode clearly", "SANDBOX" in page.inner_text("[data-paycard]") and page.locator("[data-mode=sandbox]").count() == 1)
+                check("keys are shown as set / not set, never as values", "Not set" in page.inner_text("[data-paycard]") and "sk_" not in page.inner_text("[data-paycard]"))
+                check("Switch to Live is disabled while the live key is not set", page.locator("[data-setmode=live][disabled]").count() == 1)
+                check("the internal payments.mode row is not editable in the raw list", page.locator("[data-key='payments.mode']").count() == 0)
+                mock.live_key = True; goto(page, "orders"); goto(page, "settings"); page.wait_for_selector("[data-paycard]")
+                check("with the live key set, Switch to Live is available", page.locator("[data-setmode=live]:not([disabled])").count() == 1)
+                page.click("[data-setmode=live]"); page.wait_for_selector("dialog")
+                check("switching to live asks for confirmation and warns about real money", "real money" in page.inner_text("dialog"))
+                page.click("dialog button:has-text('Cancel')"); page.wait_for_timeout(300)
+                check("cancelling does not change the mode", mock.mode == "sandbox" and not [c for c in mock.calls if c[1] == "admin_set_payment_mode"])
+                page.click("[data-setmode=live]"); page.wait_for_selector("dialog"); page.click("dialog button:has-text('Switch to Live')")
+                wait_for(page, lambda: mock.mode == "live")
+                page.wait_for_selector("[data-mode=live]")
+                check("confirming switches to live", "LIVE" in page.inner_text("[data-paycard]") and [c for c in mock.calls if c[1] == "admin_set_payment_mode"][-1][2] == {"p_mode": "live"})
+                page.click("[data-setmode=sandbox]"); page.wait_for_selector("dialog"); page.click("dialog button:has-text('Switch to Sandbox')")
+                wait_for(page, lambda: mock.mode == "sandbox")
+                check("switching back to sandbox works", True)
+
+                # ---- Add service / website from the client page ----
+                goto(page, "clients/c1"); page.wait_for_selector("[data-add-service]")
+                page.click("[data-add-service]"); page.wait_for_selector("dialog [name=plan]")
+                check("add service from the client page has the client preselected", page.input_value("dialog [name=client_id]") == "c1")
+                check("the catalogue offers more than hosting and email", all(page.query_selector(f"dialog [name=plan] option[value={k}]") for k in ("care-plan", "branding", "seo", "domain-reg", "custom", "build-quote")))
+                page.select_option("dialog [name=plan]", "branding")
+                check("picking a preset fills type and name", page.input_value("dialog [name=type]") == "other" and page.input_value("dialog [name=name]") == "Logo & branding")
+                page.select_option("dialog [name=plan]", "build-quote"); page.fill("dialog [name=price_cents]", "450")
+                page.check("dialog [name=add_website]", force=True)
+                n0 = len([c for c in mock.calls if c[0] == "insert"])
+                page.click("dialog button[type=submit]")
+                wait_for(page, lambda: any(c[0] == "insert" and c[1] == "websites" for c in mock.calls))
+                ins = [c for c in mock.calls if c[0] == "insert"][n0:]
+                check("a website service is saved with the chosen client", ins[0][1] == "services" and ins[0][2]["client_id"] == "c1" and ins[0][2]["type"] == "website")
+                check("the helper fields are not sent to the services table", "add_website" not in ins[0][2] and "plan" not in ins[0][2])
+                check("ticking 'list on Websites page' also creates the website entry", ins[1][1] == "websites" and ins[1][2]["client_id"] == "c1" and ins[1][2]["status"] == "building")
+                page.click("[data-add-website]"); page.wait_for_selector("dialog [name=url]")
+                check("add website from the client page has the client preselected", page.input_value("dialog [name=client_id]") == "c1")
                 page.click("dialog [data-close]")
                 page.screenshot(path="/tmp/admin-desktop.png")
             else:

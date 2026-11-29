@@ -1,5 +1,6 @@
 import { db, q, html, raw, $, $$, toast, money, fmtDate, fmtDateTime, timeAgo, pill, icon, titleCase, describeActivity, daysUntil } from "../core.js";
 import { lookup, clientName, formDialog, listPage, adminError, bust, callAdminFn } from "./kit.js";
+import { confirmDialog as confirmD } from "../core.js";
 import { showSecret } from "./clients.js";
 
 export async function overview(ctx) {
@@ -76,9 +77,38 @@ export async function team(ctx) {
   return { title: "Team", ...page };
 }
 
+/** Which payment mode is active and whether each mode has its keys. Keys themselves live in server secrets, never here. */
+async function paymentStatus() {
+  try {
+    const { data, error } = await db.functions.invoke("payment-status", { body: {} });
+    if (error || !data || data.error) throw error || new Error(data?.error);
+    return data;
+  } catch { return null; }
+}
+
+function paymentsCard(st, mode) {
+  const live = mode === "live";
+  const ok = (b) => (b ? html`<span class="pill ok">Set</span>` : html`<span class="pill warn">Not set</span>`);
+  const c = st?.config;
+  return html`<div class="card" data-paycard>
+    <div class="card-head"><h2>Online payments</h2><span class="pill ${live ? "ok" : "warn"}" data-mode="${mode}">${live ? "LIVE: real money" : "SANDBOX: test money"}</span></div>
+    <p class="dim">${live ? "Clients who press Pay online are charged for real, and invoices they pay are marked paid." : "Test mode. Clients who press Pay online use Linkwa's test checkout. No real money moves, but a paid invoice is still marked paid, so switch to Live before you take client payments."}</p>
+    ${c ? html`<dl class="kv mt">
+      <dt>Sandbox API key</dt><dd>${ok(c.sandbox.api_key)}</dd><dt>Sandbox webhook secret</dt><dd>${ok(c.sandbox.webhook_secret)}</dd>
+      <dt>Live API key</dt><dd>${ok(c.live.api_key)}</dd><dt>Live webhook secret</dt><dd>${ok(c.live.webhook_secret)}</dd></dl>`
+      : html`<p class="faint mt" data-nostatus>Key status unavailable. Deploy the payment-status function (see README) to see which keys are set.</p>`}
+    <div class="row mt">${live
+      ? html`<button class="btn btn-ghost" type="button" data-setmode="sandbox">Switch back to Sandbox</button>`
+      : html`<button class="btn btn-primary" type="button" data-setmode="live" ${c && c.live.api_key ? "" : "disabled"}>Switch to Live</button>${c && !c.live.api_key ? html`<span class="faint">Set LINKWA_LIVE_API_KEY first.</span>` : ""}`}</div>
+  </div>`;
+}
+
 export async function settings(ctx) {
-  const rows = await q(db.from("settings").select("*").order("key"));
+  const [allRows, pst, modeRaw] = await Promise.all([q(db.from("settings").select("*").order("key")), paymentStatus(), db.rpc("payment_mode")]);
+  const mode = modeRaw.data === "live" ? "live" : "sandbox";
+  const rows = allRows.filter((r) => r.key !== "payments.mode");   // switched only through the card above
   const out = html`<div class="page-head"><div><h1>Settings</h1><p>Business-wide values stored as key and JSON value.</p></div><button class="btn btn-primary" data-add type="button">${icon("plus")}Add setting</button></div>
+    ${paymentsCard(pst, mode)}
     <div class="card">${rows.length ? html`<div class="list">${rows.map((r) => html`<button class="item item-btn" type="button" data-key="${r.key}"><div class="item-main"><div class="title mono">${r.key}</div><div class="meta mono">${JSON.stringify(r.value).slice(0, 120)}</div></div><span class="faint">${timeAgo(r.updated_at)}</span></button>`)}</div>` : html`<p class="faint">No settings yet.</p>`}</div>`;
   const F = [{ name: "key", label: "Key", required: true, lower: true, placeholder: "company.name", hint: "Lowercase letters, numbers, dots and underscores" }, { name: "value", label: "Value (JSON)", type: "textarea", required: true, max: 5000, hint: 'Text needs quotes: "SXI Digital". Numbers and true/false don\'t.' }];
   const dlg = (row) => formDialog({ title: row ? "Edit setting" : "Add setting", fields: F.map((f) => (row && f.name === "key" ? { ...f, readonly: true } : f)), row: row && { key: row.key, value: JSON.stringify(row.value) },
@@ -86,7 +116,17 @@ export async function settings(ctx) {
       if (!/^[a-z0-9_.]+$/.test(v.key)) throw new Error("The key may only use lowercase letters, numbers, dots and underscores.");
       await q(db.from("settings").upsert({ key: v.key, value: val, updated_at: new Date().toISOString() })); toast("Saved.", "ok"); ctx.reload(); },
     onDelete: row ? async () => { await q(db.from("settings").delete().eq("key", row.key)); ctx.reload(); } : null });
-  return { title: "Settings", html: out, mount: (v) => { $("[data-add]", v).onclick = () => dlg(null); $$("[data-key]", v).forEach((b) => b.addEventListener("click", () => dlg(rows.find((r) => r.key === b.dataset.key)))); } };
+  const switchMode = async (target) => {
+    const live = target === "live";
+    const sure = await confirmD({ title: live ? "Switch to LIVE payments?" : "Switch back to sandbox?",
+      body: live ? "From now on, Pay online charges clients real money and pays into your real Linkwa account. Payments already started in sandbox stay sandbox payments. Make sure you have completed a successful sandbox test first."
+                 : "New payments will use Linkwa's test checkout. Clients will not be charged. Payments already started in live mode stay live and will still be recorded.",
+      confirmText: live ? "Switch to Live" : "Switch to Sandbox", danger: live });
+    if (!sure) return;
+    try { await q(db.rpc("admin_set_payment_mode", { p_mode: target })); toast(live ? "Live payments are ON." : "Sandbox mode is ON.", "ok"); ctx.reload(); }
+    catch (e) { toast(adminError(e), "error"); }
+  };
+  return { title: "Settings", html: out, mount: (v) => { $$("[data-setmode]", v).forEach((b) => b.addEventListener("click", () => switchMode(b.dataset.setmode))); $("[data-add]", v).onclick = () => dlg(null); $$("[data-key]", v).forEach((b) => b.addEventListener("click", () => dlg(rows.find((r) => r.key === b.dataset.key)))); } };
 }
 
 const greeting = () => { const h = new Date().getHours(); return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening"; };

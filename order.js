@@ -1,4 +1,5 @@
 import { CONFIG } from "./portal/js/config.js";
+import { mountCaptcha, captchaOn } from "./portal/js/captcha.js";
 
 const PRICES = { // display only. The server uses its own price list.
   "hosting-monthly": ["Hosting & Care (monthly)", 1500], "hosting-yearly": ["Hosting & Care (yearly)", 12000],
@@ -37,32 +38,74 @@ form.hosting.addEventListener("change", drawSummary); form.email_plan.addEventLi
 
 const fail = (m) => { errBox.textContent = m; errBox.hidden = false; errBox.scrollIntoView({ block: "nearest", behavior: "smooth" }); };
 
-// Two modes. "account" (default): create a login, confirm the email, then the portal shows the invoice.
+// Three modes. "account" (default): create a login, confirm the email, then the portal shows the invoice.
 // "request": no account; staff set it up and send the invoice.
-let mode = "account";
+// "member": a client who is already signed in adds a plan to their own account.
+let mode = "account", member = null, captcha = null;
+const BTN = { account: "Create my account ", request: "Send my request ", member: "Add to my account " };
 function setMode(m) {
   mode = m; errBox.hidden = true;
-  document.querySelectorAll("[data-mode]").forEach((el) => { el.hidden = el.dataset.mode !== m; });
-  btn.firstChild.textContent = m === "account" ? "Create my account " : "Send my request ";
+  document.querySelectorAll("[data-mode]").forEach((el) => { el.hidden = el.dataset.mode !== m || (m === "member" && el.hasAttribute("data-guest")); });
+  document.querySelectorAll("[data-guest]:not([data-mode])").forEach((el) => { el.hidden = m === "member"; });
+  $("#signedIn").hidden = m !== "member"; $("#modeNote").hidden = m === "member";
+  btn.firstChild.textContent = BTN[m];
   $("#modeBtn").textContent = m === "account" ? "Prefer us to set it up for you? Send a request instead." : "Back: create my account now instead.";
 }
 $("#modeBtn").addEventListener("click", () => setMode(mode === "account" ? "request" : "account"));
 setMode("account");
+if (configured && captchaOn()) mountCaptcha($("#captcha")).then((c) => { captcha = c; }).catch(() => fail("The security check could not load. Please refresh, or send a request instead."));
+
+// Already signed in as a client? Offer to add the plan to their account instead of creating a second one.
+const storedSession = () => {
+  try {
+    const key = "sb-" + new URL(CONFIG.SUPABASE_URL).hostname.split(".")[0] + "-auth-token";
+    const v = JSON.parse(localStorage.getItem(key) || "null"); return v && (v.access_token ? v : v.currentSession) || null;
+  } catch { return null; }
+};
+(async () => {
+  const s = configured && storedSession(); if (!s || !s.access_token) return;
+  const H = { apikey: CONFIG.SUPABASE_ANON_KEY, Authorization: "Bearer " + s.access_token };
+  try {
+    const u = await fetch(CONFIG.SUPABASE_URL + "/auth/v1/user", { headers: H }); if (!u.ok) return;
+    const user = await u.json();
+    const pr = await fetch(CONFIG.SUPABASE_URL + "/rest/v1/profiles?select=role,client_id&id=eq." + encodeURIComponent(user.id), { headers: H }); if (!pr.ok) return;
+    const [prof] = await pr.json(); if (!prof || prof.role !== "client" || !prof.client_id) return;
+    member = H; const box = $("#signedIn"); box.textContent = "";
+    const b = document.createElement("strong"); b.textContent = user.email || "your account";
+    box.append("Signed in as ", b, ". The plan you choose is added to your account and invoiced straight away.");
+    setMode("member");
+  } catch { /* stay a guest */ }
+})();
 
 const finish = (which) => { form.hidden = true; $(".contact-info").hidden = true; $("#orderDone").hidden = false; $(which).hidden = false; $("#orderDone").scrollIntoView({ behavior: "smooth", block: "start" }); };
+
+async function orderAsMember(plans) {
+  const res = await fetch(CONFIG.SUPABASE_URL + "/rest/v1/rpc/client_order_plans", {
+    method: "POST", headers: { ...member, "Content-Type": "application/json" },
+    body: JSON.stringify({ p_plans: plans, p_domain: form.domain.value, p_terms: form.terms.checked }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) return fail(body && body.code === "P0001" && body.message ? body.message : "Sorry, we could not add that to your account. Please try again or message us on WhatsApp.");
+  location.assign("dashboard/#/invoices/" + body.invoice_id);
+}
 
 async function createAccount(plans, name, email) {
   const pw = form.password.value;
   if (pw.length < 10) return fail("Please choose a password of at least 10 characters.");
   if (pw !== form.password2.value) return fail("The two passwords do not match.");
+  let captchaToken = "";
+  if (captchaOn()) { captchaToken = captcha && captcha.token(); if (!captchaToken) return fail("Please complete the security check first."); }
   const redirect = new URL("login.html?confirmed=1", location.href).href;
   const res = await fetch(CONFIG.SUPABASE_URL + "/auth/v1/signup?redirect_to=" + encodeURIComponent(redirect), {
     method: "POST", headers: { "Content-Type": "application/json", apikey: CONFIG.SUPABASE_ANON_KEY },
     body: JSON.stringify({ email, password: pw, data: { full_name: name, business: form.business.value.trim(), phone: form.phone.value.trim(),
-      domain: form.domain.value.trim(), order_plans: plans } }),
+      domain: form.domain.value.trim(), order_plans: plans, terms: true },
+      ...(captchaToken ? { gotrue_meta_security: { captcha_token: captchaToken } } : {}) }),
   });
   const body = await res.json().catch(() => ({}));
+  if (captcha) captcha.reset();
   if (!res.ok) {
+    if (body.error_code === "captcha_failed") return fail("The security check failed. Please try again.");
     if (body.error_code === "weak_password") return fail("That password is too easy to guess. Please choose a longer, less common one.");
     if (res.status === 429 || body.error_code === "over_email_send_rate_limit" || body.error_code === "over_request_rate_limit") return fail("Too many attempts. Please wait a few minutes and try again.");
     if (body.error_code === "signup_disabled") return fail("Online sign-up is not switched on yet. Please send a request instead, or message us on WhatsApp.");
@@ -76,7 +119,7 @@ async function sendRequest(plans, name, email) {
   const res = await fetch(CONFIG.SUPABASE_URL + "/rest/v1/rpc/submit_order", {
     method: "POST", headers: { "Content-Type": "application/json", apikey: CONFIG.SUPABASE_ANON_KEY },
     body: JSON.stringify({ p_contact_name: name, p_company_name: form.business.value, p_email: email, p_phone: form.phone.value,
-      p_domain: form.domain.value, p_plans: plans, p_notes: form.notes.value }),
+      p_domain: form.domain.value, p_plans: plans, p_notes: form.notes.value, p_terms: form.terms.checked }),
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -94,6 +137,8 @@ form.addEventListener("submit", async (e) => {
   const plans = chosen();
   const name = form.name.value.trim(), email = form.email.value.trim().toLowerCase();
   if (!plans.length) return fail("Please choose a hosting or email plan.");
+  if (!form.terms.checked) return fail("Please tick the box to accept the Terms of Service and Privacy Policy.");
+  if (mode === "member") { btn.disabled = true; try { await orderAsMember(plans); } catch { fail("Could not reach the server. Check your connection or message us on WhatsApp."); } finally { btn.disabled = false; } return; }
   if (!name) return fail("Please enter your name.");
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return fail("Please enter a valid email address.");
   if (!configured) return fail("Online orders are not switched on yet. Please message us on WhatsApp.");

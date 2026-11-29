@@ -1,5 +1,6 @@
 import { db, q, html, raw, $, $$, openDialog, toast, money, fmtDate, timeAgo, pill, icon, confirmDialog, titleCase } from "../core.js";
 import { lookup, bust, formDialog, listPage, adminError, callAdminFn } from "./kit.js";
+import { addFor } from "./resources.js";
 
 const FIELDS = [
   { name: "company_name", label: "Company", required: true, max: 200 }, { name: "contact_name", label: "Contact person", max: 200 },
@@ -42,7 +43,7 @@ async function detail(ctx, id) {
     ${items.length ? html`<div class="list">${items.map((i) => html`<a class="item" href="${route(i)}"><div class="item-main">${line(i)}</div></a>`)}</div>` : html`<p class="faint">None yet.</p>`}</div>`;
   const out = html`<a class="back" href="#/clients">${icon("back")}All clients</a>
     <div class="page-head"><div><h1>${c.company_name}</h1><p>${pill("account", c.status)} <span class="faint">· client since ${fmtDate(c.created_at.slice(0, 10))}</span></p></div>
-      <div class="row"><button class="btn btn-ghost" data-edit type="button">Edit details</button><button class="btn btn-primary" data-invoice type="button">${icon("plus")}New invoice</button></div></div>
+      <div class="row"><button class="btn btn-ghost" data-edit type="button">Edit details</button><button class="btn btn-ghost" data-add-service type="button">${icon("plus")}Add service</button><button class="btn btn-ghost" data-add-website type="button">${icon("plus")}Add website</button><button class="btn btn-primary" data-invoice type="button">${icon("plus")}New invoice</button></div></div>
     <div class="grid cols-2">
       <div class="card"><div class="card-head"><h2>Contact</h2></div><dl class="kv"><dt>Contact</dt><dd>${c.contact_name || "—"}</dd><dt>Email</dt><dd>${c.email || "—"}</dd><dt>Phone</dt><dd>${c.phone || "—"}</dd><dt>Address</dt><dd>${c.address || "—"}</dd></dl></div>
       <div class="card"><div class="card-head"><h2>Logins</h2></div>
@@ -74,6 +75,8 @@ async function detail(ctx, id) {
         bust(); ctx.reload(); } });
     $$("[data-reset]", view).forEach((b) => b.addEventListener("click", async () => { try { const r = await callAdminFn({ action: "reset_link", user_id: b.dataset.reset }); showSecret("Password reset link", `Send this to ${r.email} (WhatsApp or email). It works once.`, r.link); } catch (e) { toast(adminError(e), "error"); } }));
     $("[data-invoice]", view).onclick = () => ctx.newInvoice(id);
+    $("[data-add-service]", view).onclick = () => addFor(ctx, "services", id);
+    $("[data-add-website]", view).onclick = () => addFor(ctx, "websites", id);
     $("[data-link]", view).addEventListener("submit", async (e) => {
       e.preventDefault(); const em = $("#link-email", view).value.trim(); if (!em) return toast("Enter the login's email.", "error");
       try { await q(db.rpc("staff_link_user_by_email", { p_email: em, p_client_id: id })); toast("Login linked.", "ok"); ctx.reload(); } catch (err) { toast(adminError(err), "error"); }

@@ -18,6 +18,11 @@ const PLANS = {
   "email-professional-monthly": { type: "business_email", name: "SXI Business Email, Professional, 20 mailboxes (monthly)", price_cents: "25.00",  currency: "USD", billing_cycle: "monthly" },
   "email-professional-yearly":  { type: "business_email", name: "SXI Business Email, Professional, 20 mailboxes (yearly)",  price_cents: "250.00", currency: "USD", billing_cycle: "yearly" },
   "build-quote":     { type: "website", name: "Website build (per quotation)", price_cents: "0.00", currency: "USD", billing_cycle: "one_time" },
+  "care-plan":       { type: "care_plan", name: "Care plan", price_cents: "0.00", currency: "USD", billing_cycle: "monthly" },
+  "branding":        { type: "other", name: "Logo & branding", price_cents: "0.00", currency: "USD", billing_cycle: "one_time" },
+  "seo":             { type: "other", name: "SEO setup", price_cents: "0.00", currency: "USD", billing_cycle: "one_time" },
+  "domain-reg":      { type: "domain", name: "Domain registration", price_cents: "0.00", currency: "USD", billing_cycle: "yearly" },
+  "custom":          { type: "other", name: "", price_cents: "0.00", currency: "USD", billing_cycle: "one_time" },
 };
 // A website + email combination is simply two services (hosting + email), so it needs no preset of its own.
 const PLAN_OPTIONS = [
@@ -26,6 +31,8 @@ const PLAN_OPTIONS = [
   ["email-business-monthly", "Email Business (5 mailboxes) · US$8 / month"], ["email-business-yearly", "Email Business (5 mailboxes) · US$80 / year"],
   ["email-professional-monthly", "Email Professional (20 mailboxes) · US$25 / month"], ["email-professional-yearly", "Email Professional (20 mailboxes) · US$250 / year"],
   ["build-quote", "One-off build · per quotation"],
+  ["care-plan", "Care plan · enter price"], ["branding", "Logo & branding · enter price"], ["seo", "SEO setup · enter price"],
+  ["domain-reg", "Domain registration · enter price"], ["custom", "Something else · custom name and price"],
 ];
 
 const R = {
@@ -41,12 +48,18 @@ const R = {
       { name: "billing_cycle", label: "Billing", type: "select", required: true, options: sel(["one_time", "monthly", "quarterly", "yearly"]), default: "yearly" },
       { name: "start_date", label: "Start date", type: "date" }, { name: "renewal_date", label: "Renewal date", type: "date" },
       { name: "auto_invoice", label: "Create the renewal invoice automatically", type: "checkbox", default: true },
+      { name: "add_website", label: "Also list it on the client's Websites page (website services)", type: "checkbox", hint: "Creates a website entry (status: building) you can finish later, so the client sees it in their portal straight away." },
       { name: "hosting_account_id", label: "Linked hosting account (hosting services only)", type: "select", options: x.hosting.map((h) => [h.id, `${h.plan_name || "Hosting"} · ${clientName(c, h.client_id)}`]), hint: "When linked, the hosting account's renewal date follows this service." }],
     cols: (c) => [{ label: "Service", cell: (r) => html`<strong>${r.name}</strong><div class="meta">${titleCase(r.type)}</div>` },
       { label: "Client", cell: (r) => clientName(c, r.client_id), hideM: true }, { label: "Price", cell: (r) => `${money(r.price_cents, r.currency)} / ${titleCase(r.billing_cycle).toLowerCase()}`, hideM: true },
       { label: "Renews", cell: (r) => html`${fmtDate(r.renewal_date)}${r.auto_invoice && r.billing_cycle !== "one_time" ? html`<div class="meta">Auto-invoiced</div>` : ""}`, hideM: true }, { label: "Status", cell: (r) => pill("service", r.status) }],
     search: (r, c) => `${r.name} ${r.type} ${clientName(c, r.client_id)}`,
-    preSave: (v) => { delete v.plan; },
+    // Returns a follow-up to run after the service is saved (the optional website entry).
+    preSave: (v) => {
+      const site = v.add_website && v.type === "website" ? { client_id: v.client_id, name: v.name, status: "building" } : null;
+      delete v.plan; delete v.add_website;
+      return site ? () => q(db.from("websites").insert(site)) : null;
+    },
   },
   websites: {
     title: "Websites", sub: "Sites you build and host.", table: "websites", kind: "website", status: ["building", "live", "maintenance", "offline", "suspended"],
@@ -120,6 +133,21 @@ const R = {
 };
 export const RESOURCE_IDS = Object.keys(R);
 
+/** "Add service" / "Add website" straight from a client page, with that client already chosen. */
+export async function addFor(ctx, key, clientId) {
+  const cfg = R[key];
+  const [clients, hosting, domains] = await Promise.all([lookup("clients"), lookup("hosting"), lookup("domains")]);
+  formDialog({
+    title: `Add ${cfg.title.toLowerCase().replace(/s$/, "")}`, fields: cfg.fields(clients, { hosting, domains, servers: [] }), row: { client_id: clientId },
+    onSave: async (v) => {
+      const after = cfg.preSave?.(v);
+      await q(db.from(cfg.table).insert(v));
+      if (after) await after();
+      toast("Added. It now shows in the client's portal.", "ok"); bust(); ctx.reload();
+    },
+  });
+}
+
 export async function render(ctx, id) {
   const cfg = R[id];
   const [clients, hosting, domains, rows] = await Promise.all([
@@ -132,8 +160,9 @@ export async function render(ctx, id) {
     title: row ? `Edit ${cfg.title.toLowerCase().replace(/s$/, "")}` : `Add ${cfg.title.toLowerCase().replace(/s$/, "")}`,
     fields: cfg.fields(clients, x), row,
     onSave: async (v) => {
-      cfg.preSave?.(v);
+      const after = cfg.preSave?.(v);
       if (row) await q(db.from(cfg.table).update(v).eq("id", row.id)); else await q(db.from(cfg.table).insert(v));
+      if (after) await after();
       toast(row ? "Saved." : "Added.", "ok"); refresh();
     },
     onDelete: row ? async () => { await q(db.from(cfg.table).delete().eq("id", row.id)); toast("Deleted.", "ok"); refresh(); } : null,

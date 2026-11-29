@@ -207,6 +207,12 @@ with sync_playwright() as p:
     check("H5 an already-linked client never calls the claim function", not any(c[:2] == ("rpc", "claim_signup_order") for c in mock.calls)); ctx.close()
     mock = Mock(); mock.authed = False; ctx = new_context(browser, mock, authed=False); pg = ctx.new_page(); pg.goto(f"{BASE}/login.html?confirmed=1"); pg.wait_for_selector("#msg .alert")
     check("H6 the email-confirmation link lands on login with a confirmation message", "confirmed" in pg.inner_text("#msg").lower()); ctx.close()
+    mock = Mock(); mock.db["invoices"][0].update(status="sent", paid_at=None); mock.payment_mode = "sandbox"; ctx = new_context(browser, mock); pg = ctx.new_page(); pg.goto(f"{BASE}/dashboard/#/invoices/i1"); pg.wait_for_selector("[data-pay]")
+    check("H7 in sandbox mode a payable invoice carries a visible test-mode notice", pg.locator("[data-testmode]").count() == 1 and "no real money" in pg.inner_text("[data-testmode]")); ctx.close()
+    mock = Mock(); mock.db["invoices"][0].update(status="sent", paid_at=None); mock.payment_mode = "live"; ctx = new_context(browser, mock); pg = ctx.new_page(); pg.goto(f"{BASE}/dashboard/#/invoices/i1"); pg.wait_for_selector("[data-pay]")
+    check("H8 in live mode there is no test-mode notice", pg.locator("[data-testmode]").count() == 0); ctx.close()
+    mock = Mock(); mock.payment_mode = "sandbox"; ctx = new_context(browser, mock); pg = ctx.new_page(); pg.goto(f"{BASE}/dashboard/#/invoices/i1"); pg.wait_for_selector("h1")
+    check("H9 a paid invoice never shows the notice or a Pay button", pg.locator("[data-testmode]").count() == 0 and pg.locator("[data-pay]").count() == 0); ctx.close()
 
     # ---------- empty / error states ----------
     mock = Mock()

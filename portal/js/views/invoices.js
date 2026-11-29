@@ -10,10 +10,12 @@ export async function render(ctx, id) {
   if (id) {
     const inv = await q(db.from("invoices").select(COLS).eq("id", id).maybeSingle());
     if (!inv) return { title: "Invoice", html: html`<a class="back" href="#/invoices">${icon("back")} Invoices</a>${emptyState("invoices", "Invoice not found", "It may not be part of your account.")}` };
-    const [items, payments] = await Promise.all([
+    const [items, payments, modeRes] = await Promise.all([
       q(db.from("invoice_items").select("id,description,quantity,unit_price_cents,position").eq("invoice_id", id).order("position")),
       q(db.from("payments").select("id,amount_cents,currency,status,paid_at,method").eq("invoice_id", id).order("created_at")),
+      db.rpc("payment_mode"),
     ]);
+    const testMode = modeRes?.data === "sandbox";
     const paid = payments.filter((p) => p.status === "paid").reduce((s, p) => s + Number(p.amount_cents), 0);
     const mount = (root) => {
       $("[data-print]", root).addEventListener("click", () => window.print());
@@ -33,6 +35,7 @@ export async function render(ctx, id) {
     };
     return { title: inv.number, mount, html: html`<div class="stack">
       <div class="no-print"><a class="back" href="#/invoices">${icon("back")} Invoices</a>
+        ${testMode && ["sent", "overdue"].includes(inv.status) ? html`<div class="alert warn" data-testmode>Test mode: online payments are being tested, so no real money will be taken yet.</div>` : ""}
         <div class="page-head"><h1>${inv.number}</h1><div class="row">${["sent", "overdue"].includes(inv.status) ? html`<button class="btn btn-primary btn-sm" data-pay type="button">Pay online</button>` : ""}<button class="btn btn-ghost btn-sm" data-print type="button">${icon("print")} Print / Save PDF</button>
           <button class="btn btn-primary btn-sm" data-ask type="button">Ask about this invoice</button></div></div></div>
       <section class="card">

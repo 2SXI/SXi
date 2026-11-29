@@ -1,5 +1,6 @@
 import { db, configured, $, html, safeNext, homeFor, loadProfile } from "./core.js";
 import { startNeuralBackground } from "./neural.js";
+import { mountCaptcha, captchaOn } from "./captcha.js";
 
 startNeuralBackground();
 
@@ -7,6 +8,9 @@ const form = $("#login-form"), msg = $("#msg"), btn = $("#submit");
 const show = (text, kind = "") => { msg.innerHTML = text ? html`<p class="alert ${kind}" role="alert">${text}</p>`.s : ""; };
 const params = new URLSearchParams(location.search);
 let failures = 0;
+let captcha = null;
+if (captchaOn()) mountCaptcha($("#captcha")).then((c) => { captcha = c; }).catch(() => show("The security check could not load. Please refresh the page.", "warn"));
+const needToken = () => { if (!captchaOn()) return ""; const t = captcha && captcha.token(); if (!t) show("Please complete the security check first."); return t || null; };
 
 if (!configured) show("The portal isn't connected to its database yet (portal/js/config.js).", "warn");
 else if (params.get("confirmed")) show("Your email is confirmed. Sign in to see your invoice and pay.", "ok");
@@ -24,11 +28,12 @@ form.addEventListener("submit", async (e) => {
   const email = form.email.value.trim().toLowerCase(), password = form.password.value;
   if (!email || !password) return show("Enter your email and password.");
 
+  const captchaToken = needToken(); if (captchaToken === null) return;
   btn.disabled = true; btn.textContent = "Signing in…"; show("");
   try {
-    const { error } = await db.auth.signInWithPassword({ email, password });
+    const { error } = await db.auth.signInWithPassword({ email, password, options: captchaToken ? { captchaToken } : undefined });
     if (error) {
-      failures++;
+      failures++; if (captcha) captcha.reset();
       // Small, growing delay after repeated failures (the real throttle is Supabase Auth's rate limit).
       await new Promise((r) => setTimeout(r, Math.min(failures, 5) * 400));
       return show(/rate|too many/i.test(error.message)
@@ -51,7 +56,9 @@ $("#forgot").addEventListener("click", async (e) => {
   if (!configured) return;
   const email = form.email.value.trim().toLowerCase();
   if (!/^\S+@\S+\.\S+$/.test(email)) return show("Enter your email above first, then choose “Forgot password?”.");
-  try { await db.auth.resetPasswordForEmail(email, { redirectTo: new URL("reset-password.html", location.href).href }); } catch { /* same message either way */ }
+  const captchaToken = needToken(); if (captchaToken === null) return;
+  try { await db.auth.resetPasswordForEmail(email, { redirectTo: new URL("reset-password.html", location.href).href, ...(captchaToken ? { captchaToken } : {}) }); } catch { /* same message either way */ }
+  if (captcha) captcha.reset();
   // Same message whether or not the account exists — no account enumeration.
   show("If an account exists for that email, a reset link is on its way.", "ok");
 });

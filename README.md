@@ -30,7 +30,7 @@ The browser talks directly to Supabase, so **the database is the security bounda
 ## Setup
 
 1. **Supabase project.** Authentication → Sign In / Providers → Email: keep *Allow new users to sign up* **on** and *Confirm email* **on** (self-serve ordering needs both; nothing is created for an unconfirmed email). Set minimum password length to 10+. Under *URL Configuration* set the Site URL to your domain and add **both** `https://YOURDOMAIN/reset-password.html` and `https://YOURDOMAIN/login.html` to the redirect URLs (password-reset and email-confirmation links). Optional but recommended: turn on a captcha (Authentication → Attack Protection) once you see junk sign-ups. The order form would then need the captcha widget added.
-2. **Database.** In the SQL editor run, in order: `supabase/migrations/0001_schema.sql`, `0002_security.sql`, `0003_client_helpers.sql`, `0004_admin_helpers.sql`, `0005_online_payments.sql`, `0006_recurring_billing.sql`, `0007_orders.sql`, `0008_self_serve.sql`. Optional: run `supabase/seed_demo.sql` for a demo client with sample data.
+2. **Database.** In the SQL editor run, in order: `supabase/migrations/0001_schema.sql`, `0002_security.sql`, `0003_client_helpers.sql`, `0004_admin_helpers.sql`, `0005_online_payments.sql`, `0006_recurring_billing.sql`, `0007_orders.sql`, `0008_self_serve.sql`, `0009_payment_mode.sql`, `0010_growth_and_safety.sql`. Optional: run `supabase/seed_demo.sql` for a demo client with sample data.
 3. **Connect the site.** Edit `portal/js/config.js`: your project URL + anon key (Project Settings → API). Optionally set `WEBMAIL_URL`.
 4. **First admin.** Authentication → Add user, then in the SQL editor:
    ```sql
@@ -61,11 +61,12 @@ Glass-and-glow redesign across login, admin and client dashboard · **Ctrl/Cmd+K
 ```
 node --test tests/util.test.mjs                    # 10 unit tests (escaping, redirects, formatting)
 pip install playwright && playwright install chromium
-python3 tests/e2e.py                               # 100 client-dashboard browser checks against a mocked Supabase API
-python3 tests/e2e_order.py                         # 59 checks on the public order form (desktop + phone) and the services-page links
-python3 tests/e2e_admin.py                         # 64 admin browser checks (desktop + phone, actions, XSS)
-bash supabase/run_tests.sh                         # 293 database checks (needs local PostgreSQL)
-(cd supabase/functions && deno test --allow-env _shared/linkwa_test.ts)   # 7 payment-adapter tests
+python3 tests/e2e.py                               # 103 client-dashboard browser checks against a mocked Supabase API
+python3 tests/site_audit.py                        # public-site audit: links, anchors, canonical domain, meta tags, sitemap, new pages
+python3 tests/e2e_order.py                         # 85 checks on the order form: terms, captcha, signed-in clients, desktop + phone, services links
+python3 tests/e2e_admin.py                         # 82 admin browser checks (desktop + phone, actions, XSS)
+bash supabase/run_tests.sh                         # 355 database checks (needs local PostgreSQL)
+(cd supabase/functions && deno test --allow-env _shared/)   # 22 tests: payment adapter, modes, alerts
 ```
 The browser tests use a *mock* of the Supabase API, so the first thing to verify after step 5 is a real sign-in against your project (and a real admin action, such as sending an invoice).
 
@@ -77,15 +78,28 @@ The browser tests use a *mock* of the Supabase API, so the first thing to verify
 ## Online payments (Linkwa)
 Clients press **Pay online** on an invoice → `create-checkout` (Edge Function) makes a single-use Linkwa link for the invoice's remaining balance → Linkwa's hosted checkout (cards + mobile money) → Linkwa returns the client to `/dashboard/pay-return.html` → `verify-payment` asks Linkwa server-to-server and settles in the database. **Landing on the return page never marks anything paid**; only a confirmed Linkwa status whose amount, currency and link match does.
 
-1. Run `supabase/migrations/0005_online_payments.sql`.
-2. Create a Linkwa app (Developer or Growth plan). Set secrets, **server-side only**:
-   `supabase secrets set LINKWA_API_KEY=... LINKWA_BASE_URL=... SITE_URL=https://yourdomain`
-   (`LINKWA_BASE_URL` is `https://linkwa.co.zw/api/v1/third-party` for a Developer key or `.../integrations` for an Integration key; use the sandbox host while testing: `https://sandbox.linkwa.co.zw/api/v1/third-party` (or `/integrations`) — live is `https://linkwa.co.zw/...`. Register your domain with Linkwa so the return URL is accepted.)
-3. `supabase functions deploy create-checkout verify-payment`
-4. Test in the sandbox with Linkwa's test numbers/cards (success, insufficient funds, cancelled, expired, declined card) before switching the key.
+### Sandbox / Live switch (migration 0009, **Admin → Settings → Online payments**)
+* The site starts in **sandbox** (test money). An admin flips it to **live** with one button, after a confirmation. Staff and clients cannot. Every switch is recorded in the activity log.
+* **Keys stay in server secrets, never in the admin screen.** Each mode has its own set. The card shows *Set / Not set* for each (booleans only, via the `payment-status` function) and disables *Switch to Live* until the live key exists.
+* **Every payment remembers the mode it was created in.** Status checks, webhooks and key selection follow the payment's own mode, so flipping the switch can never make a sandbox payment settle as live (a sandbox-signed webhook is ignored for a live payment, and the reverse). A payment started before a switch still completes normally.
+* While in sandbox, clients see a *Test mode* notice on payable invoices. **A sandbox payment still marks the invoice paid**, so switch to Live before real clients pay. Admin → Payments shows each payment's gateway mode, and alert emails are tagged `[TEST]`.
 
-**Webhook (Growth plan).** In your Linkwa dashboard add the endpoint `https://<project-ref>.supabase.co/functions/v1/linkwa-webhook` and copy its signing secret. Then:
-`supabase secrets set LINKWA_WEBHOOK_SECRET=...` and `supabase functions deploy linkwa-webhook --no-verify-jwt` (no JWT, because Linkwa isn't a signed-in user; the HMAC signature is the authentication). Every `payment.completed` event is verified, matched to our own link, amount- and currency-checked, and settled idempotently, so the return page and the webhook can both fire safely. Without the Growth plan the return-page check and manual *Admin → Payments* still work, but a client who pays and never comes back is not picked up automatically.
+Setup:
+1. Run `supabase/migrations/0005_online_payments.sql` and `0009_payment_mode.sql`.
+2. Create a Linkwa app. Set the secrets (server-side only, never in chat):
+   ```
+   supabase secrets set SITE_URL=https://yourdomain
+   supabase secrets set LINKWA_SANDBOX_API_KEY=...            # sandbox key
+   supabase secrets set LINKWA_SANDBOX_WEBHOOK_SECRET=...     # signing secret of the SANDBOX webhook
+   supabase secrets set LINKWA_LIVE_API_KEY=...               # when you are ready to go live
+   supabase secrets set LINKWA_LIVE_WEBHOOK_SECRET=...        # signing secret of the LIVE webhook
+   ```
+   Base URLs are derived (`https://sandbox.linkwa.co.zw/api/v1/third-party` and `https://linkwa.co.zw/api/v1/third-party`). If a key is an **Integration** key, add `LINKWA_SANDBOX_API_KIND=integrations` (or `LINKWA_LIVE_API_KIND=integrations`). To override a URL completely, set `LINKWA_SANDBOX_BASE_URL` / `LINKWA_LIVE_BASE_URL`. A missing key fails loudly; it never falls back to the other mode. Register your domain with Linkwa so the return URL is accepted.
+3. `supabase functions deploy create-checkout verify-payment payment-status`
+4. Test in the sandbox with Linkwa's test numbers/cards (success, insufficient funds, cancelled, expired, declined card).
+5. Going live: in Admin → Settings → Online payments press **Switch to Live**, then make one small real payment.
+
+**Webhook (Growth plan).** In your Linkwa dashboard add the endpoint `https://<project-ref>.supabase.co/functions/v1/linkwa-webhook` (in the sandbox app and, later, the live app) and copy each signing secret into the matching `..._WEBHOOK_SECRET`. Then `supabase functions deploy linkwa-webhook --no-verify-jwt` (no JWT, because Linkwa isn't a signed-in user; the HMAC signature is the authentication). Every `payment.completed` event is verified, matched to our own link, amount- and currency-checked, and settled idempotently, so the return page and the webhook can both fire safely. Without the Growth plan the return-page check and manual *Admin → Payments* still work, but a client who pays and never comes back is not picked up automatically.
 
 Still not built: a scheduled reconcile. Paying an invoice (online or marked paid by staff) renews each recurring service on it exactly once, by one billing cycle from its current renewal date (or from today if that date has passed). One-off and cancelled services are never touched. This is intentional; if you'd rather renew by hand, drop the `invoice_paid_renew` trigger from `0005`.
 
@@ -117,6 +131,44 @@ The **Get started** buttons on `services.html` open `order.html` with the plan p
 * A logged-in client who wants another plan is not covered by the order page yet; add the service and invoice in Admin.
 * There is no email notification to you for new sign-ups or requests yet; check Admin → Orders.
 * The domain a visitor types is kept on the order for you to read. It does not create a domain record.
+
+## Terms, captcha, domains, re-orders and payment catch-up (migration 0010)
+
+Run `supabase/migrations/0010_growth_and_safety.sql` after 0009. `submit_order` now takes an eighth argument (the terms flag), so deploy the new order page and run the migration together.
+
+* **Terms tick.** The order form has a required box for the Terms and Privacy Policy. The request flow sends it to the database (`submit_order` refuses without it). The sign-up flow stores `terms: true` in the sign-up details, and `claim_signup_order` creates nothing without it. The acceptance time is saved on the order (`orders.terms_accepted_at`).
+* **Domain records.** A domain typed on the order form (a pasted URL is cleaned to a bare name) becomes a *pending* domain for the client, on sign-up, on staff approval and on a client re-order. A domain that already exists keeps its owner.
+* **Signed-in clients can order more.** If a client is signed in, `order.html` offers to add the plan to their account (`client_order_plans`). A client cannot order a service type they already have (pending, active or suspended), and it is rate limited. Staff see it in Admin → Orders as "added by client".
+* **Unpaid-order cleanup.** The daily job cancels self-serve and client-ordered invoices that are 30 days old with no payment at all, and cancels the services that were never paid for. Invoices staff created are never touched, and neither are invoices with a paid, pending or refunded payment.
+* **Payment catch-up.** The daily job (a) applies any signed "paid" webhook that was logged but not applied, (b) retires online checkouts nobody paid for in 14 days, and (c) Admin → Payments lists online payments still waiting after 30 minutes. **Limit:** Linkwa's status check needs a payment reference that only arrives with the webhook or the client's return, so the server cannot ask Linkwa about a payment it never heard about. For those you check the Linkwa dashboard and press **Mark paid**.
+* **Captcha (optional, Cloudflare Turnstile).** Off by default. To turn it on, in this order: create a Turnstile widget (Cloudflare → Turnstile) for your domain; put the *site key* in `CAPTCHA_SITE_KEY` in `portal/js/config.js` and deploy; then in Supabase → Authentication → Attack Protection, enable CAPTCHA with provider Turnstile and paste the *secret key*. Do not enable it in Supabase before the site key is deployed, because Supabase then demands a token on every sign-in, sign-up and password reset (the login and order pages send one once the site key is set). The "request instead" form is protected by its rate limits, not by captcha.
+
+## Brand, SEO and trust (public site)
+* **Canonical domain:** every canonical, Open Graph, Twitter and structured-data URL now uses `https://sxidigital.co.zw` (it was `sxidigital.com`, which would have told Google the site lives somewhere else). If you also own `sxidigital.com`, make it a 301 redirect to `.co.zw`. To change the main domain later, search-and-replace it in the `*.html` files, `sitemap.xml` and `robots.txt`.
+* **New pages:** `privacy.html`, `terms.html` (linked from every footer and from the order form) and `404.html` (hosts serve it automatically for missing pages). The privacy and terms texts are **drafts** written from what the site and portal actually do. Confirm the refund, suspension and ownership wording is what you want, and have a lawyer review them.
+* **`sitemap.xml` and `robots.txt`:** the sitemap lists the public pages; robots.txt keeps search engines out of the portal, admin and login pages. After launch, submit the sitemap in Google Search Console.
+* **Fixes:** the "Skip to content" link works again (it pointed at an id that did not exist), the home-page "Start a Project" button now opens the contact page (its `#contact` anchor did not exist), and the three footer social icons that went nowhere (LinkedIn, X, Instagram) are gone. Add them back, with real URLs, when those accounts exist.
+* **Headers:** a `Permissions-Policy` that switches off camera, microphone and location, and a one-week cache for images. These sit in `_headers` (Netlify/Cloudflare) and `vercel.json`.
+* **Branded auth emails:** `supabase/email-templates/` has SXI-branded confirmation, password-reset and invitation emails. See the README in that folder for where to paste them.
+
+## Alerts for new orders and payments (function `notify-staff`)
+You get a message when someone **orders or signs up**, and when a **payment is received**. **Email is the recommended channel** (reliable, official, works with any inbox); WhatsApp is optional through CallMeBot (a free, unofficial service for your own number that can be flaky). Configure either or both.
+1. **Email** (Resend, free tier, https://resend.com): add and verify your domain, create an API key, then
+   ```
+   supabase secrets set RESEND_API_KEY=...
+   supabase secrets set NOTIFY_EMAIL=you@yourdomain,partner@yourdomain      # one or more, comma-separated
+   supabase secrets set NOTIFY_FROM="SXI Digital <alerts@yourdomain>"
+   ```
+2. **WhatsApp (optional)**: follow CallMeBot's one-time activation for your number, then
+   `supabase secrets set CALLMEBOT_PHONE=+263... CALLMEBOT_APIKEY=...`
+3. `supabase secrets set NOTIFY_WEBHOOK_SECRET=<a long random string>` and `supabase functions deploy notify-staff --no-verify-jwt`
+4. In the Supabase dashboard, **Database → Webhooks**, create two webhooks of type *Supabase Edge Function*, choose `notify-staff`, and add the HTTP header `x-webhook-secret` with the same value as `NOTIFY_WEBHOOK_SECRET`:
+   * table `orders`, event **Insert** (new order requests and self-serve sign-ups)
+   * table `payments`, event **Update** (the function only acts when a payment becomes *paid*)
+* The function checks the shared secret in constant time and refuses to run if it is not set. Everything in a message is HTML-escaped. If one channel fails the other still sends, and nothing breaks the order or the payment. Alert emails for sandbox payments start with `[TEST]`.
+
+## Adding services and websites for a client
+On any client's page in Admin, **Add service** and **Add website** open the form with that client already chosen. The service form has a catalogue (hosting, email plans, website build, care plan, logo & branding, SEO setup, domain registration, or a custom service) that fills in the type and name; enter the price for anything marked *enter price*. Tick *Also list it on the client's Websites page* on a website service to create the website entry in the same step. Everything you add appears in the client's portal straight away (Overview, and the Websites page for websites). Recurring services are picked up by the automatic renewal invoices.
 
 ## Login service (admin-users)
 The admin screens' **Create client login**, **Add team member** and **password reset link** buttons call the `admin-users` Edge Function, because creating a login needs the service-role key (never in browser code). Deploy it with `supabase functions deploy admin-users` (or paste `paste-into-supabase/admin-users.ts` into the dashboard; keep *Verify JWT* **on**). It needs the secret `SITE_URL` and checks the caller is an active staff member or admin; only admins can create team logins. *Invite* emails use Supabase's mailer (set up custom SMTP under Authentication for anything beyond a few emails per hour); *temporary password* needs no email at all.

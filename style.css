@@ -933,3 +933,21 @@ footer{position:relative; z-index:1;}
 /* secondary "ask on WhatsApp" link beside a plan button */
 .plan-alt{ display:inline-block; margin-left:12px; font-size:13.5px; color:var(--text-dim); text-decoration:underline; text-underline-offset:3px; }
 .plan-alt:hover{ color:var(--text); }
+
+/* footer legal links */
+.footer-legal{ display:flex; gap:18px; font-size:12.5px; }
+.footer-legal a{ color:var(--text-faint); transition:color 180ms var(--ease); }
+.footer-legal a:hover{ color:var(--blue-light); }
+.footer-bottom{ flex-wrap:wrap; gap:10px 24px; }
+
+/* legal pages (privacy, terms) and 404 */
+.legal{ max-width:760px; }
+.legal h2{ font-size:20px; margin:34px 0 10px; }
+.legal p, .legal li{ color:var(--text-dim); font-size:15px; line-height:1.72; }
+.legal ul{ padding-left:20px; display:grid; gap:6px; margin:10px 0; }
+.legal a{ color:var(--blue-light); text-decoration:underline; text-underline-offset:3px; }
+.legal .updated{ color:var(--text-faint); font-size:13px; margin-bottom:6px; }
+.notfound{ min-height:46vh; display:grid; place-items:center; text-align:center; padding:40px 0; }
+.notfound .code{ font-size:clamp(64px,14vw,120px); font-weight:800; letter-spacing:-.04em; line-height:1; background:linear-gradient(135deg,var(--blue-light),var(--blue)); -webkit-background-clip:text; background-clip:text; color:transparent; }
+.notfound p{ color:var(--text-dim); margin:14px 0 26px; }
+.notfound .btn + .btn{ margin-left:10px; }

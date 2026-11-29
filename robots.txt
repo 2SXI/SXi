@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Disallow: /admin/
+Disallow: /dashboard/
+Disallow: /portal/
+Disallow: /login.html
+Disallow: /reset-password.html
+
+Sitemap: https://sxidigital.co.zw/sitemap.xml
