@@ -113,7 +113,8 @@ export async function loadProfile() {
   if (!user) return null;
   const { data: p } = await db.from("profiles")
     .select("id,email,full_name,phone,role,client_id,is_active").eq("id", user.id).maybeSingle();
-  return p && p.is_active ? p : null;
+  // A login created with a temporary password carries this flag until the person picks their own.
+  return p && p.is_active ? { ...p, must_change_password: !!user.user_metadata?.must_change_password } : null;
 }
 export async function signOutEverywhere(scope = "local") {
   window.__signingOut = true;   // tells the auth listener not to redirect a second time

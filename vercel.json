@@ -181,12 +181,12 @@
   "redirects": [
     {
       "source": "/testimonials.html",
-      "destination": "/#testimonials",
+      "destination": "/",
       "permanent": true
     },
     {
       "source": "/testimonials",
-      "destination": "/#testimonials",
+      "destination": "/",
       "permanent": true
     }
   ]

@@ -1,5 +1,5 @@
 import { db, configured, $, $$, html, raw, icon, toast, q, friendly, loadProfile, signOutEverywhere,
-         skeleton, errorState, timeAgo, linkToHash, openDialog } from "./core.js";
+         skeleton, errorState, timeAgo, linkToHash, openDialog, CONFIG } from "./core.js";
 
 const NAV = [["overview", "Overview"], ["websites", "Websites"], ["domains", "Domains"], ["email", "Email"], ["hosting", "Hosting"],
              ["invoices", "Invoices"], ["support", "Support"], ["profile", "Profile"], ["settings", "Settings"]];
@@ -17,24 +17,29 @@ async function boot() {
   try { profile = await loadProfile(); } catch (e) { return fatal("Can't reach the server.", friendly(e)); }
   if (!profile) return location.replace("/login.html?next=" + encodeURIComponent("/dashboard/" + location.hash));
   if (profile.role !== "client") return location.replace("/admin/");
+  if (profile.must_change_password) return location.replace("/reset-password.html?first=1");
 
   let client;
   try { client = await q(db.from("clients").select("id,company_name,contact_name,email,phone,address,status").maybeSingle()); }
   catch (e) { return fatal("We couldn't load your account.", friendly(e)); }
   // A visitor who created their account from the website order page has no client yet. Claim their order now:
   // the database checks the email is confirmed, then creates their client, services and first invoice.
+  let claimFailed = false;
   if (!client && profile.role === "client") {
     try {
       const r = await q(db.rpc("claim_signup_order"));
       if (r && r.status === "created") { history.replaceState(null, "", "/dashboard/#/invoices/" + r.invoice_id); return location.reload(); }
-    } catch { /* fall through to the "being set up" screen */ }
+    } catch { claimFailed = true; }   // shown on the "being set up" screen, with a retry button
   }
   ctx.profile = profile; ctx.client = client;
 
   if (!client) {   // login exists but isn't linked to a company yet
-    app.innerHTML = html`<main class="auth-wrap"><div class="auth-card"><h1>Your account is being set up</h1>
-      <p class="sub">Your login isn't linked to a company yet. SXI Digital will finish this shortly — contact us if it takes long.</p>
-      <button class="btn btn-ghost" id="so" type="button">Sign out</button></div></main>`.s;
+    const wa = CONFIG.SUPPORT_WHATSAPP;
+    app.innerHTML = html`<main class="auth-wrap"><div class="auth-card"><h1>Your account isn't ready yet</h1>
+      <p class="sub">You're signed in as <strong>${profile.email}</strong>, but this login isn't linked to a company yet.</p>
+      ${claimFailed ? html`<p class="alert warn">We couldn't finish setting up your order just now. Trying again usually fixes it.</p>` : html`<p class="dim">If you ordered a plan online, press Try again. If SXI Digital created this login for you, we'll link it shortly.</p>`}
+      <div class="row mt-l"><button class="btn btn-primary" id="retry" type="button">Try again</button>${wa ? html`<a class="btn btn-ghost" href="${wa}" target="_blank" rel="noopener">Message us</a>` : ""}<button class="btn btn-ghost" id="so" type="button">Sign out</button></div></div></main>`.s;
+    $("#retry").onclick = () => location.reload();
     $("#so").onclick = () => signOutEverywhere(); return;
   }
 

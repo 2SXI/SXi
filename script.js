@@ -174,6 +174,8 @@
 
 
   const form = document.getElementById('contactForm');
+  { const need = new URLSearchParams(location.search).get('need'), sel = document.getElementById('f-need');
+    if(need && sel){ const o = [...sel.options].find(x => x.text === need); if(o) sel.value = o.value || o.text; } }
   const success = document.getElementById('formSuccess');
   if(form && success){
     const msg = document.getElementById('formMsg');

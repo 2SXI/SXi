@@ -42,7 +42,8 @@ function openOrder(ctx, r, clients) {
     onSave: async (v) => {
       if (!isNew) { if (r.client_id) ctx.go("#/clients/" + r.client_id); return; }
       const res = await q(db.rpc("staff_approve_order", { p_order_id: r.id, p_client_id: v.client_id || null }));
-      toast("Approved. The invoice has been sent. Next: create this client's login so they can pay.", "ok");
+      toast("Approved and invoice sent. Create their login so they can pay.", "ok");
+      ctx.openLoginFor = { id: res.client_id, email: r.email, full_name: r.contact_name };
       bust(); ctx.go("#/clients/" + res.client_id);
     },
   });

@@ -38,6 +38,7 @@ export async function render(ctx) {
     title: "Overview",
     html: html`<div class="stack">
       <div class="page-head"><div><h1>Welcome back${first ? `, ${first}` : ""}</h1><p>${client.company_name}</p></div>${pill("account", client.status)}</div>
+      ${(() => { const n = unpaid.find((i) => i.status === "overdue") || unpaid[0]; if (!n) return ""; return html`<a class="next-step${n.status === "overdue" ? " late" : ""}" href="#/invoices/${n.id}"><span><b>${n.status === "overdue" ? "Invoice " + n.number + " is overdue" : "Invoice " + n.number + " is ready to pay"}</b><span class="dim">${money(n.total_cents, n.currency)}${n.due_date ? " \u00b7 due " + fmtDate(n.due_date) : ""}</span></span><span class="btn btn-primary">View invoice</span></a>`; })()}
 
       <div class="grid cols-4">
         <div class="card stat"><span class="label">Outstanding</span><span class="value">${owedText}</span>

@@ -9,7 +9,7 @@ const show = (title, detail) => {
   const pre = document.createElement("pre"); pre.className = "mono faint"; 
   card.append(h, p); wrap.append(card); app.append(wrap); return pre;
 };
-import("./admin.js?v=3").catch((e) => {
+import("./admin.js?v=4").catch((e) => {
   console.error(e);
   const msg = String(e && e.message || e);
   show("The admin couldn't start",

@@ -70,8 +70,12 @@ class AdminMock(Mock):
         if m == "HEAD": return route.fulfill(status=200, headers=dict(cors, **{"content-range": "0-0/3"}))
         if "/functions/v1/payment-status" in path:
             return send(200, dict(mode=self.mode, config=dict(sandbox=dict(api_key=True, webhook_secret=True, kind="third-party"), live=dict(api_key=self.live_key, webhook_secret=self.live_key, kind="third-party"))))
+        if "/functions/v1/admin-users" in path:
+            return send(200, dict(ok=True, logins=[dict(id="u2", last_sign_in_at=iso(-2), confirmed=True, invited=False)]))
         if "/rest/v1/rpc/" in path:
             fn = path.rsplit("/", 1)[1]; body = json.loads(request.post_data or "{}")
+            if fn in ("staff_record_payment", "staff_set_login_active", "staff_unlink_client_login"):
+                self.calls.append(("rpc", fn, body)); return send(200, "pay1") if fn == "staff_record_payment" else send(204)
             if fn == "payment_mode": return send(200, self.mode)
             if fn == "admin_stuck_payments": return send(200, self.stuck)
             if fn == "admin_set_payment_mode":
@@ -86,6 +90,9 @@ class AdminMock(Mock):
         mt = re.match(r"^/rest/v1/(\w+)$", "/" + "/".join(path.split("/")[3:])) if False else re.search(r"/rest/v1/(\w+)$", path)
         if mt and m == "POST" and mt.group(1) != "rpc":
             body = json.loads(request.post_data or "{}"); table = mt.group(1); self.calls.append(("insert", table, body))
+            if isinstance(body, list):   # upsert of several rows (settings)
+                for r in body: self.db[table] = [x for x in self.db[table] if x.get("key") != r.get("key")] + [dict(r)]
+                return send(201)
             row = dict(body, id=self.nid("x"), created_at=iso(), number="INV-2026-9999") if table != "settings" else dict(body)
             if table == "settings": self.db[table] = [r for r in self.db[table] if r["key"] != body["key"]]
             self.db.setdefault(table, []).append(row); return send(201, row)
@@ -164,9 +171,46 @@ def run():
                 ap = [c for c in mock.calls if c[0] == "rpc" and c[1] == "staff_approve_order"]
                 check("approve calls the database function with no existing client", len(ap) == 1 and ap[0][2]["p_order_id"] == "o1" and ap[0][2]["p_client_id"] is None)
                 check("approving takes you to the client to create their login", "/clients/c1" in page.url)
+                page.wait_for_selector("dialog [name=email]")
+                check("the create-login dialog opens by itself, prefilled from the order", page.input_value("dialog [name=email]") == "tendai@moyo.test" and page.input_value("dialog [name=full_name]") == "Tendai Moyo")
+                page.click("dialog [data-close]")
                 goto(page, "orders"); page.click("text=Old Order"); page.wait_for_selector("dialog .kv")
                 check("handled orders cannot be approved again", page.locator("dialog button:has-text('Approve')").count() == 0 and page.locator("dialog button:has-text('Reject')").count() == 0)
                 page.click("dialog [data-close]")
+                # ---- invoices as documents, part payments, draft details ----
+                mock.db["invoices"].append(dict(id="i3", client_id="c1", number="INV-2026-0003", status="sent", currency="USD", subtotal_cents=10000, total_cents=10000, issue_date=day(-3), due_date=day(11), notes=None, created_at=iso(-3)))
+                mock.db["invoice_items"].append(dict(id="ix3", invoice_id="i3", description="Care plan", quantity=1, unit_price_cents=10000, position=0))
+                goto(page, "invoices"); check("invoice list summarises what is outstanding", "Outstanding $100.00" in page.inner_text("#view"))
+                goto(page, "invoices", "i3"); page.wait_for_selector("#view .inv-doc"); t = page.inner_text("#view").lower()
+                check("admin sees the same printable document, with the client's address and balance", "12 samora machel ave" in t and "balance due" in t and "care plan" in t)
+                check("admin controls are kept out of the printout", page.locator(".page-head.no-print").count() == 1 and page.locator(".inv-doc .btn").count() == 0)
+                page.click("[data-pay]"); page.wait_for_selector("dialog [name=amount_cents]")
+                check("record payment starts at the full balance", page.input_value("dialog [name=amount_cents]") == "100.00")
+                page.fill("dialog [name=amount_cents]", "250"); page.click("dialog [type=submit]"); page.wait_for_selector("#dlg-err .alert")
+                check("paying more than the balance is refused before it reaches the database", "more than the balance" in page.inner_text("#dlg-err") and not [c for c in mock.calls if c[1] == "staff_record_payment"])
+                page.fill("dialog [name=amount_cents]", "40"); page.fill("dialog [name=reference]", "BANK-77"); page.click("dialog [type=submit]")
+                wait_for(page, lambda: any(c[1] == "staff_record_payment" for c in mock.calls)); rp = [c for c in mock.calls if c[1] == "staff_record_payment"][-1][2]
+                check("a part payment is sent with amount in cents, method, reference and date", rp["p_amount_cents"] == 4000 and rp["p_method"] == "bank_transfer" and rp["p_reference"] == "BANK-77" and rp["p_paid_on"] == day(), str(rp))
+                mock.db["invoices"].append(dict(id="i4", client_id="c1", number="INV-2026-0004", status="draft", currency="USD", subtotal_cents=0, total_cents=0, issue_date=day(), due_date=day(14), notes=None, created_at=iso()))
+                goto(page, "invoices", "i4"); page.click("[data-edit]"); page.wait_for_selector("dialog [name=due_date]"); page.fill("dialog [name=due_date]", day(30)); page.click("dialog [type=submit]")
+                wait_for(page, lambda: any(c[:2] == ("update", "invoices") and "due_date" in c[2] for c in mock.calls))
+                check("a draft's details can be edited", any(c[:2] == ("update", "invoices") and c[2].get("due_date") == day(30) for c in mock.calls))
+                goto(page, "invoices", "i3"); page.wait_for_selector("#view .inv-doc")
+                check("a sent invoice cannot be edited", page.locator("[data-edit]").count() == 0)
+                # ---- business details feed the invoice ----
+                goto(page, "settings"); page.wait_for_selector("[data-bizcard]"); page.click("[data-biz]"); page.wait_for_selector("dialog [name=payment_instructions]")
+                page.fill("dialog [name=name]", "SXI Digital"); page.fill("dialog [name=address]", "1 Main St\nBulawayo"); page.fill("dialog [name=payment_instructions]", "EcoCash 0781 053 299"); page.click("dialog [type=submit]")
+                wait_for(page, lambda: any(c[:2] == ("insert", "settings") and isinstance(c[2], list) for c in mock.calls)); rows = [c for c in mock.calls if c[:2] == ("insert", "settings") and isinstance(c[2], list)][-1][2]
+                kv = {r["key"]: r["value"] for r in rows}
+                check("business details are saved under business.* keys", kv.get("business.address") == "1 Main St\nBulawayo" and kv.get("business.payment_instructions") == "EcoCash 0781 053 299" and kv.get("business.name") == "SXI Digital", str(kv))
+                check("business keys don't clutter the raw settings list", page.locator("[data-key^='business.']").count() == 0)
+                # ---- client logins ----
+                goto(page, "clients", "c1"); page.wait_for_selector("[data-active]")
+                check("each login shows whether it has been used", "Last signed in" in page.inner_text(".login-item"))
+                page.click("[data-active]"); page.click("dialog [data-ok]"); wait_for(page, lambda: any(c[1] == "staff_set_login_active" for c in mock.calls))
+                check("a login can be suspended", [c for c in mock.calls if c[1] == "staff_set_login_active"][-1][2] == {"p_user_id": "u2", "p_active": False})
+                page.wait_for_selector("[data-unlink]"); page.click("[data-unlink]"); page.click("dialog [data-ok]"); wait_for(page, lambda: any(c[1] == "staff_unlink_client_login" for c in mock.calls))
+                check("a login can be unlinked from a client", [c for c in mock.calls if c[1] == "staff_unlink_client_login"][-1][2] == {"p_user_id": "u2"})
                 # ---- Online payments card (sandbox / live) ----
                 goto(page, "settings"); page.wait_for_selector("[data-paycard]")
                 check("settings shows the sandbox mode clearly", "SANDBOX" in page.inner_text("[data-paycard]") and page.locator("[data-mode=sandbox]").count() == 1)

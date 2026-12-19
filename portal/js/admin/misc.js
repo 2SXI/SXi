@@ -2,6 +2,7 @@ import { db, q, html, raw, $, $$, toast, money, fmtDate, fmtDateTime, timeAgo, p
 import { lookup, clientName, formDialog, listPage, adminError, bust, callAdminFn } from "./kit.js";
 import { confirmDialog as confirmD } from "../core.js";
 import { showSecret } from "./clients.js";
+import { forgetIssuer } from "../invoice-doc.js";
 
 export async function overview(ctx) {
   const soon = new Date(Date.now() + 60 * 864e5).toISOString().slice(0, 10);
@@ -24,7 +25,8 @@ export async function overview(ctx) {
   const overdue = unpaid.filter((i) => i.status === "overdue");
   const active = clients.filter((c) => c.status === "active").length;
   const stat = (label, value, sub = "") => html`<div class="card"><div class="stat"><span class="label">${label}</span><span class="value" data-count="${value}">${value}</span>${sub ? html`<span class="faint">${sub}</span>` : ""}</div></div>`;
-  const out = html`<div class="page-head hero"><div><h1>${greeting()}, ${(ctx.profile.full_name || "there").split(" ")[0]}</h1><p>Here's what's happening across SXI Digital today.</p></div><span class="live">All systems normal</span></div>
+  const out = html`<div class="page-head hero"><div><h1>${greeting()}, ${(ctx.profile.full_name || "there").split(" ")[0]}</h1><p>Today across SXI Digital.</p></div></div>
+    ${(() => { const soon14 = doms.filter((d) => daysUntil(d.expires_at) <= 14).length, items = [[overdue.length, "overdue invoice", "#/invoices"], [tickets.length, "open ticket", "#/support"], [soon14, "domain expiring within 14 days", "#/domains"]].filter(([n]) => n > 0); return items.length ? html`<div class="attn" role="status">${items.map(([n, l, href]) => html`<a href="${href}"><b>${n}</b> ${l}${n > 1 ? "s" : ""}</a>`)}</div>` : html`<div class="attn ok" role="status">Nothing needs attention right now.</div>`; })()}
     <div class="grid cols-4">${stat("Active clients", active, `${clients.length} total`)}${stat("Open tickets", tickets.length >= 6 ? "6+" : tickets.length)}
       ${stat("Outstanding", money(owed("USD")), overdue.length ? `${overdue.length} overdue` : "none overdue")}${stat("Received this month", money(sum(paid, "USD")))}</div>
     <div class="grid cols-4 mt-l">${stat("Domains", counts[0].count ?? 0)}${stat("Websites", counts[1].count ?? 0)}${stat("Hosting accounts", counts[2].count ?? 0)}${stat("Mailboxes", counts[3].count ?? 0)}</div>
@@ -69,7 +71,7 @@ export async function team(ctx) {
       { name: "mode", label: "Access", type: "select", required: true, options: [["invite", "Email an invite link"], ["password", "Make a temporary password"]] }],
     onSave: async (v) => { const r = await callAdminFn({ action: "create_login", ...v }); if (r.temp_password) showSecret("Temporary password", `Give this to ${v.email}. Shown once.`, r.temp_password); else toast("Invite sent.", "ok"); bust(); ctx.reload(); } });
   const page = listPage({ onAdd: invite, addLabel: "Add team member",
-    title: "Team & logins", sub: "Everyone who can sign in. Create new logins in Supabase → Authentication, then set their role here.", rows, onOpen: edit,
+    title: "Team & logins", sub: "Everyone who can sign in. Add team members here; open a person to change their role or suspend them.", rows, onOpen: edit,
     statuses: ["client", "staff", "admin"], statusOf: (r) => r.role, searchText: (r) => `${r.email} ${r.full_name}`, emptyIcon: "team",
     cols: [{ label: "Person", cell: (r) => html`<strong>${r.full_name || r.email}</strong><div class="meta">${r.email}</div>` }, { label: "Client", cell: (r) => (r.client_id ? clientName(clients, r.client_id) : "—"), hideM: true },
       { label: "Role", cell: (r) => html`<span class="tag">${titleCase(r.role)}</span>` }, { label: "Active", cell: (r) => (r.is_active ? pill("account", "active") : pill("account", "suspended")), hideM: true }],
@@ -103,13 +105,38 @@ function paymentsCard(st, mode) {
   </div>`;
 }
 
+const BIZ = [
+  { name: "name", label: "Business name", required: true, max: 120 },
+  { name: "email", label: "Email", max: 200 }, { name: "phone", label: "Phone", max: 60 }, { name: "website", label: "Website", max: 120 },
+  { name: "address", label: "Address", type: "textarea", max: 400, hint: "One line per row. Printed under the business name." },
+  { name: "tax_id", label: "Tax or VAT number", max: 60, hint: "Leave blank if you are not registered." },
+  { name: "payment_instructions", label: "How to pay", type: "textarea", max: 800, hint: "Bank name and account number, EcoCash number and so on. Printed on unpaid invoices." },
+  { name: "footer", label: "Footer line", max: 200, hint: "Optional. Replaces the default line at the bottom of each invoice." },
+];
+
+function businessCard(rows) {
+  const val = (k) => { const v = rows.find((r) => r.key === `business.${k}`)?.value; return typeof v === "string" ? v : ""; };
+  return html`<div class="card" data-bizcard><div class="card-head"><h2>Business details</h2><button class="btn btn-ghost btn-sm" data-biz type="button">Edit</button></div>
+    <p class="dim">Printed at the top of every invoice, so keep them current.</p>
+    <dl class="kv mt">${BIZ.map((f) => html`<dt>${f.label}</dt><dd class="pre">${val(f.name) || "—"}</dd>`)}</dl></div>`;
+}
+
 export async function settings(ctx) {
+  if (ctx.profile.role !== "admin") return { title: "Settings", html: html`<div class="empty fade">${icon("settings")}<h3>Admins only</h3><p>Only admins can change settings.</p></div>` };
   const [allRows, pst, modeRaw] = await Promise.all([q(db.from("settings").select("*").order("key")), paymentStatus(), db.rpc("payment_mode")]);
   const mode = modeRaw.data === "live" ? "live" : "sandbox";
-  const rows = allRows.filter((r) => r.key !== "payments.mode");   // switched only through the card above
-  const out = html`<div class="page-head"><div><h1>Settings</h1><p>Business-wide values stored as key and JSON value.</p></div><button class="btn btn-primary" data-add type="button">${icon("plus")}Add setting</button></div>
-    ${paymentsCard(pst, mode)}
-    <div class="card">${rows.length ? html`<div class="list">${rows.map((r) => html`<button class="item item-btn" type="button" data-key="${r.key}"><div class="item-main"><div class="title mono">${r.key}</div><div class="meta mono">${JSON.stringify(r.value).slice(0, 120)}</div></div><span class="faint">${timeAgo(r.updated_at)}</span></button>`)}</div>` : html`<p class="faint">No settings yet.</p>`}</div>`;
+  const rows = allRows.filter((r) => r.key !== "payments.mode" && !r.key.startsWith("business."));   // each has its own card
+  const bizDlg = () => formDialog({ title: "Business details", fields: BIZ,
+    row: Object.fromEntries(BIZ.map((f) => { const v = allRows.find((r) => r.key === `business.${f.name}`)?.value; return [f.name, typeof v === "string" ? v : ""]; })),
+    onSave: async (v) => {
+      const at = new Date().toISOString();
+      await q(db.from("settings").upsert(BIZ.map((f) => ({ key: `business.${f.name}`, value: v[f.name] ?? "", updated_at: at }))));
+      forgetIssuer(); toast("Saved. New invoices and printouts use these details.", "ok"); ctx.reload();
+    } });
+  const out = html`<div class="page-head"><div><h1>Settings</h1><p>Business details, online payments and other values.</p></div><button class="btn btn-primary" data-add type="button">${icon("plus")}Add setting</button></div>
+    ${businessCard(allRows)}
+    <div class="mt-l">${paymentsCard(pst, mode)}</div>
+    <div class="card mt-l">${rows.length ? html`<div class="list">${rows.map((r) => html`<button class="item item-btn" type="button" data-key="${r.key}"><div class="item-main"><div class="title mono">${r.key}</div><div class="meta mono">${JSON.stringify(r.value).slice(0, 120)}</div></div><span class="faint">${timeAgo(r.updated_at)}</span></button>`)}</div>` : html`<p class="faint">No other settings.</p>`}</div>`;
   const F = [{ name: "key", label: "Key", required: true, lower: true, placeholder: "company.name", hint: "Lowercase letters, numbers, dots and underscores" }, { name: "value", label: "Value (JSON)", type: "textarea", required: true, max: 5000, hint: 'Text needs quotes: "SXI Digital". Numbers and true/false don\'t.' }];
   const dlg = (row) => formDialog({ title: row ? "Edit setting" : "Add setting", fields: F.map((f) => (row && f.name === "key" ? { ...f, readonly: true } : f)), row: row && { key: row.key, value: JSON.stringify(row.value) },
     onSave: async (v) => { let val; try { val = JSON.parse(v.value); } catch { throw new Error("The value must be valid JSON."); }
@@ -126,7 +153,7 @@ export async function settings(ctx) {
     try { await q(db.rpc("admin_set_payment_mode", { p_mode: target })); toast(live ? "Live payments are ON." : "Sandbox mode is ON.", "ok"); ctx.reload(); }
     catch (e) { toast(adminError(e), "error"); }
   };
-  return { title: "Settings", html: out, mount: (v) => { $$("[data-setmode]", v).forEach((b) => b.addEventListener("click", () => switchMode(b.dataset.setmode))); $("[data-add]", v).onclick = () => dlg(null); $$("[data-key]", v).forEach((b) => b.addEventListener("click", () => dlg(rows.find((r) => r.key === b.dataset.key)))); } };
+  return { title: "Settings", html: out, mount: (v) => { $$("[data-setmode]", v).forEach((b) => b.addEventListener("click", () => switchMode(b.dataset.setmode))); $("[data-add]", v).onclick = () => dlg(null); $("[data-biz]", v).onclick = bizDlg; $("[data-biz]", v).onclick = bizDlg; $$("[data-key]", v).forEach((b) => b.addEventListener("click", () => dlg(rows.find((r) => r.key === b.dataset.key)))); } };
 }
 
 const greeting = () => { const h = new Date().getHours(); return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening"; };

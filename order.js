@@ -77,6 +77,16 @@ const storedSession = () => {
   } catch { /* stay a guest */ }
 })();
 
+$("#resendBtn").addEventListener("click", async (e) => {
+  const b = e.currentTarget, note = $("#resendNote"); b.disabled = true;
+  try {
+    await fetch(CONFIG.SUPABASE_URL + "/auth/v1/resend?redirect_to=" + encodeURIComponent(new URL("login.html?confirmed=1", location.href).href), { method: "POST", headers: { "Content-Type": "application/json", apikey: CONFIG.SUPABASE_ANON_KEY },
+      body: JSON.stringify({ type: "signup", email: form.email.value.trim().toLowerCase() }) });
+    note.textContent = "If that address is waiting for confirmation, a new link is on its way.";
+  } catch { note.textContent = "Could not reach the server. Please try again in a moment."; }
+  setTimeout(() => { b.disabled = false; }, 60000);   // one resend a minute is plenty
+});
+
 const finish = (which) => { form.hidden = true; $(".contact-info").hidden = true; $("#orderDone").hidden = false; $(which).hidden = false; $("#orderDone").scrollIntoView({ behavior: "smooth", block: "start" }); };
 
 async function orderAsMember(plans) {

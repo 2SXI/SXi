@@ -1,4 +1,4 @@
-import { db, q, html, raw, $, $$, openDialog, toast, money, fmtDate, timeAgo, pill, icon, confirmDialog, titleCase } from "../core.js";
+import { db, q, html, $, $$, openDialog, toast, money, fmtDate, timeAgo, pill, icon, confirmDialog, titleCase } from "../core.js";
 import { lookup, bust, formDialog, listPage, adminError, callAdminFn } from "./kit.js";
 import { addFor } from "./resources.js";
 
@@ -28,7 +28,7 @@ export async function render(ctx, id) {
 async function detail(ctx, id) {
   const c = await q(db.from("clients").select("*").eq("id", id).maybeSingle());
   if (!c) throw new Error("Client not found");
-  const [users, domains, hosting, sites, mail, invoices, tickets, services, notes] = await Promise.all([
+  const [users, domains, hosting, sites, mail, invoices, tickets, services, notes, state] = await Promise.all([
     q(db.from("profiles").select("id,email,full_name,is_active").eq("client_id", id)),
     q(db.from("domains").select("id,name,status,expires_at").eq("client_id", id).order("name")),
     q(db.from("hosting_accounts").select("id,plan_name,status").eq("client_id", id)),
@@ -38,7 +38,15 @@ async function detail(ctx, id) {
     q(db.from("support_tickets").select("id,subject,status").eq("client_id", id).order("updated_at", { ascending: false }).limit(10)),
     q(db.from("services").select("id,name,status").eq("client_id", id)),
     q(db.from("internal_notes").select("id,body,created_at").eq("entity_type", "client").eq("entity_id", id).order("created_at", { ascending: false })),
+    // Optional extra: when the login service isn't reachable the card still works, just without sign-in details.
+    callAdminFn({ action: "list_logins", client_id: id }).then((r) => Object.fromEntries((r.logins || []).map((l) => [l.id, l]))).catch(() => ({})),
   ]);
+  const loginState = (u) => {
+    if (!u.is_active) return "Suspended";
+    const s = state[u.id]; if (!s) return "";
+    if (!s.confirmed) return s.invited ? "Invite not accepted yet" : "Email not confirmed yet";
+    return s.last_sign_in_at ? `Last signed in ${timeAgo(s.last_sign_in_at)}` : "Has not signed in yet";
+  };
   const section = (title, items, route, line) => html`<div class="card"><div class="card-head"><h2>${title}</h2><span class="faint">${items.length}</span></div>
     ${items.length ? html`<div class="list">${items.map((i) => html`<a class="item" href="${route(i)}"><div class="item-main">${line(i)}</div></a>`)}</div>` : html`<p class="faint">None yet.</p>`}</div>`;
   const out = html`<a class="back" href="#/clients">${icon("back")}All clients</a>
@@ -46,8 +54,9 @@ async function detail(ctx, id) {
       <div class="row"><button class="btn btn-ghost" data-edit type="button">Edit details</button><button class="btn btn-ghost" data-add-service type="button">${icon("plus")}Add service</button><button class="btn btn-ghost" data-add-website type="button">${icon("plus")}Add website</button><button class="btn btn-primary" data-invoice type="button">${icon("plus")}New invoice</button></div></div>
     <div class="grid cols-2">
       <div class="card"><div class="card-head"><h2>Contact</h2></div><dl class="kv"><dt>Contact</dt><dd>${c.contact_name || "—"}</dd><dt>Email</dt><dd>${c.email || "—"}</dd><dt>Phone</dt><dd>${c.phone || "—"}</dd><dt>Address</dt><dd>${c.address || "—"}</dd></dl></div>
-      <div class="card"><div class="card-head"><h2>Logins</h2></div>
-        ${users.length ? html`<div class="list">${users.map((u) => html`<div class="item"><div class="item-main"><div class="title">${u.full_name || u.email}</div><div class="meta">${u.email}</div></div><button class="btn btn-ghost btn-sm" type="button" data-reset="${u.id}">Reset link</button>${u.is_active ? "" : pill("account", "suspended")}</div>`)}</div>` : html`<p class="faint">No login linked yet.</p>`}
+      <div class="card"><div class="card-head"><h2>Logins</h2><span class="faint">${users.length}</span></div>
+        ${users.length ? html`<div class="list">${users.map((u) => html`<div class="item login-item"><div class="item-main"><div class="title">${u.full_name || u.email}</div><div class="meta">${u.email}${loginState(u) ? ` · ${loginState(u)}` : ""}</div></div>
+          <div class="row"><button class="btn btn-ghost btn-sm" type="button" data-reset="${u.id}">Sign-in link</button><button class="btn btn-ghost btn-sm" type="button" data-active="${u.id}" data-to="${u.is_active ? "off" : "on"}">${u.is_active ? "Suspend" : "Restore"}</button><button class="btn btn-ghost btn-sm" type="button" data-unlink="${u.id}">Unlink</button></div></div>`)}</div>` : html`<p class="faint">Nobody can sign in for this client yet.</p>`}
         <div class="row mt-l"><button class="btn btn-primary" type="button" data-create>${icon("plus")}Create login</button></div>
         <form class="form mt-l" data-link novalidate><div class="field"><label for="link-email">Or link an existing login by email</label>
           <input class="input" id="link-email" type="email" placeholder="them@company.co.zw" autocomplete="off"></div>
@@ -67,13 +76,27 @@ async function detail(ctx, id) {
     $("[data-edit]", view).onclick = () => formDialog({ title: "Edit client", fields: FIELDS, row: c, onSave: async (v) => { await q(db.from("clients").update(v).eq("id", id)); bust(); toast("Saved.", "ok"); ctx.reload(); } });
     $("[data-note]", view).addEventListener("submit", async (e) => { e.preventDefault(); const body = $("#cnote", view).value.trim(); if (!body) return;
       try { await q(db.from("internal_notes").insert({ entity_type: "client", entity_id: id, client_id: id, body, author_id: ctx.profile.id })); toast("Note added.", "ok"); ctx.reload(); } catch (err) { toast(adminError(err), "error"); } });
-    $("[data-create]", view).onclick = () => formDialog({ title: "Create client login", submitText: "Create", row: { full_name: c.contact_name, email: c.email, mode: "invite" },
+    const openCreate = (pre = {}) => formDialog({ title: "Create client login", submitText: "Create", row: { full_name: pre.full_name || c.contact_name, email: pre.email || c.email, mode: "invite" },
       fields: [{ name: "full_name", label: "Name", max: 200 }, { name: "email", label: "Email", required: true, lower: true },
         { name: "mode", label: "How do they get access?", type: "select", required: true, options: [["invite", "Email an invite link"], ["password", "Make a temporary password"]] }],
-      onSave: async (v) => { const r = await callAdminFn({ action: "create_login", client_id: id, ...v });
-        if (r.temp_password) showSecret("Temporary password", `Give this to ${v.email}. It is shown only once; they should change it after signing in.`, r.temp_password); else toast("Invite sent to " + v.email + ".", "ok");
+      onSave: async (v) => {
+        let r;
+        try { r = await callAdminFn({ action: "create_login", client_id: id, ...v }); }
+        catch (e) { throw e.code === "exists" ? new Error("That email already has a login. Use “link an existing login” below to attach it to this client.") : e; }
+        if (r.temp_password) showSecret("Temporary password", `Give this to ${v.email}. It is shown only once. They will be asked to choose their own password the first time they sign in.`, r.temp_password); else toast("Invite sent to " + v.email + ".", "ok");
         bust(); ctx.reload(); } });
-    $$("[data-reset]", view).forEach((b) => b.addEventListener("click", async () => { try { const r = await callAdminFn({ action: "reset_link", user_id: b.dataset.reset }); showSecret("Password reset link", `Send this to ${r.email} (WhatsApp or email). It works once.`, r.link); } catch (e) { toast(adminError(e), "error"); } }));
+    $("[data-create]", view).onclick = () => openCreate();
+    if (ctx.openLoginFor?.id === id) { const pre = ctx.openLoginFor; ctx.openLoginFor = null; openCreate(pre); }   // set by Orders after an approval
+    $$("[data-active]", view).forEach((b) => b.addEventListener("click", async () => {
+      const off = b.dataset.to === "off";
+      if (off && !(await confirmDialog({ title: "Suspend this login?", body: "They will be signed out of the portal's data straight away and cannot sign in until you restore it.", confirmText: "Suspend", danger: true }))) return;
+      try { await q(db.rpc("staff_set_login_active", { p_user_id: b.dataset.active, p_active: !off })); toast(off ? "Login suspended." : "Login restored.", "ok"); ctx.reload(); } catch (e) { toast(adminError(e), "error"); }
+    }));
+    $$("[data-unlink]", view).forEach((b) => b.addEventListener("click", async () => {
+      if (!(await confirmDialog({ title: "Unlink this login?", body: "They lose access to this client's records. The login itself is kept, so it can be linked to a client again.", confirmText: "Unlink", danger: true }))) return;
+      try { await q(db.rpc("staff_unlink_client_login", { p_user_id: b.dataset.unlink })); toast("Login unlinked.", "ok"); ctx.reload(); } catch (e) { toast(adminError(e), "error"); }
+    }));
+    $$("[data-reset]", view).forEach((b) => b.addEventListener("click", async () => { try { const r = await callAdminFn({ action: "reset_link", user_id: b.dataset.reset }); showSecret("Sign-in link", `Send this to ${r.email} on WhatsApp or by email. It lets them set a new password, works once, and expires within the hour.`, r.link); } catch (e) { toast(adminError(e), "error"); } }));
     $("[data-invoice]", view).onclick = () => ctx.newInvoice(id);
     $("[data-add-service]", view).onclick = () => addFor(ctx, "services", id);
     $("[data-add-website]", view).onclick = () => addFor(ctx, "websites", id);

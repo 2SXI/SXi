@@ -34,6 +34,7 @@ async function boot() {
   try { me = await loadProfile(); } catch (e) { return fatal("Can't reach the server.", friendly(e)); }
   if (!me) return location.replace("/login.html?next=" + encodeURIComponent("/admin/" + location.hash));
   if (me.role === "client") return location.replace("/dashboard/");
+  if (me.must_change_password) return location.replace("/reset-password.html?first=1");
   ctx.profile = me; ctx.newInvoice = (cid) => newInvoice(ctx, cid);
   app.innerHTML = shell().s;
   startNeuralBackground();

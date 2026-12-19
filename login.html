@@ -22,13 +22,13 @@
       <div class="field"><label for="email">Email</label>
         <input class="input" id="email" name="email" type="email" autocomplete="username" inputmode="email" autocapitalize="none" spellcheck="false" required placeholder="you@company.co.zw"></div>
       <div class="field"><label for="password">Password</label>
-        <input class="input" id="password" name="password" type="password" autocomplete="current-password" required></div>
+        <div class="pw-wrap"><input class="input" id="password" name="password" type="password" autocomplete="current-password" required><button class="pw-toggle" id="pw-toggle" type="button" aria-controls="password" aria-pressed="false">Show</button></div></div>
       <div class="auth-links"><span></span><a class="link" href="#" id="forgot">Forgot password?</a></div>
       <div id="msg" aria-live="polite"></div>
       <div id="captcha" hidden></div>
       <button class="btn btn-primary btn-lg" id="submit" type="submit">Sign in</button>
     </form>
-    <p class="auth-foot">Client accounts are created by SXI Digital. Need access? <a class="link" href="contact.html">Contact us</a>.</p>
+    <p class="auth-foot">New here? <a class="link" href="order.html">Choose a plan</a> to create your account, or <a class="link" href="contact.html">contact us</a>. Got an invite email? Open its link to set your password.</p>
   </div>
 </main>
 <script src="portal/js/vendor/supabase.js"></script>

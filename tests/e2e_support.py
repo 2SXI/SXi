@@ -112,14 +112,23 @@ class Mock:
         if path == "/auth/v1/user": return send(200, self.user()) if self.authed else send(401, dict(msg="no session"))
         if path == "/auth/v1/token":
             body = json.loads(request.post_data or "{}")
+            if body.get("password") == self.good_password and getattr(self, "unconfirmed", False):
+                return send(400, dict(error_code="email_not_confirmed", code=400, msg="Email not confirmed"))
             if body.get("password") == self.good_password: self.authed = True; return send(200, self.session())
             return send(400, dict(error="invalid_grant", error_description="Invalid login credentials", code=400, error_code="invalid_credentials", msg="Invalid login credentials"))
-        if path == "/auth/v1/logout": self.authed = False; return send(204)
+        if path == "/auth/v1/resend": self.calls.append(("resend", json.loads(request.post_data or "{}"))); return send(200, {})
+        if path == "/auth/v1/logout":
+            if "scope=others" not in u.query: self.authed = False   # "others" keeps this device signed in, like the real service
+            return send(204)
         if path == "/auth/v1/recover": self.calls.append(("recover", json.loads(request.post_data or "{}"))); return send(200, {})
         if path == "/auth/v1/user" and m == "PUT": return send(200, self.user())
         if path.startswith("/rest/v1/rpc/"):
             fn = path.rsplit("/", 1)[1]; body = json.loads(request.post_data or "{}"); self.calls.append(("rpc", fn, body))
             if fn == "payment_mode": return send(200, getattr(self, "payment_mode", "live"))
+            if fn == "invoice_issuer":
+                if getattr(self, "no_issuer", False): return send(404, dict(message="Could not find the function public.invoice_issuer"))
+                return send(200, dict(name="SXI Digital", email="billing@sxidigital.co.zw", phone="+263 78 105 3299", website="sxidigital.co.zw",
+                                      address="12 Fife Avenue\nBulawayo", tax_id="", payment_instructions="EcoCash: 0781 053 299\nBank: Example Bank, 1234567890", footer=""))
             if fn == "claim_signup_order":
                 if getattr(self, "claim_result", None): self.db["clients"] = self.claim_clients; return send(200, self.claim_result)
                 return send(200, dict(status="none"))

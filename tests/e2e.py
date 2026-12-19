@@ -1,7 +1,7 @@
 import re, sys, json, time
 from playwright.sync_api import sync_playwright
 import os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from e2e_support import serve, Mock
+from e2e_support import serve, Mock, day, iso
 
 import tempfile; SHOTS = os.path.join(tempfile.gettempdir(), "sxi-shots"); os.makedirs(SHOTS, exist_ok=True)
 PORT = 8099; BASE = f"http://127.0.0.1:{PORT}"
@@ -134,8 +134,9 @@ with sync_playwright() as p:
 
     goto(pg, "invoices"); t = txt(pg)
     check("F20 invoice list", "INV-2026-0001" in t and "$135.00" in t and "Paid" in t)
-    pg.click("tr[data-open]"); pg.wait_for_selector("#view h1:has-text('INV-2026-0001')"); t = txt(pg)
-    check("F21 invoice detail has branding, items and totals", all(x in t for x in ["SXI Digital", "Billed to", "Business hosting", "Domain renewal", "Subtotal", "Total paid", "$135.00"]))
+    pg.click("tr[data-open]"); pg.wait_for_selector("#view .inv-doc"); t = txt(pg)
+    check("F21 invoice document has issuer, client, items and totals", all(x.lower() in t.lower() for x in ["SXI Digital", "12 Fife Avenue", "Billed to", "Arikho Suites", "12 Samora Machel Ave", "Business hosting", "Domain renewal", "Total", "Balance due", "$0.00", "$135.00"]), t[:300])
+    check("F21b a paid invoice shows no payment instructions but lists the payment received", "how to pay" not in t.lower() and "payments received" in t.lower())
     check("F22 print/save-as-PDF and ask-about-invoice available", pg.query_selector("[data-print]") and pg.query_selector("[data-ask]"))
     check("F23 invoice shows the payment received", "ecocash" in t.lower())
 
@@ -198,7 +199,7 @@ with sync_playwright() as p:
     check("H2 deactivated users are sent to login", "login.html" in pg.url); ctx.close()
     mock = Mock(); mock.db["clients"] = []; ctx = new_context(browser, mock); pg = ctx.new_page()
     pg.goto(f"{BASE}/dashboard/"); pg.wait_for_selector("h1")
-    check("H3 unlinked login sees a friendly set-up screen", "being set up" in pg.inner_text("body") and any(c[:2] == ("rpc", "claim_signup_order") for c in mock.calls)); ctx.close()
+    check("H3 unlinked login sees a friendly set-up screen", "isn't ready yet" in pg.inner_text("body") and pg.query_selector("#retry") is not None and any(c[:2] == ("rpc", "claim_signup_order") for c in mock.calls)); ctx.close()
     mock = Mock(); mock.claim_clients = mock.db["clients"]; mock.db["clients"] = []; mock.claim_result = dict(status="created", client_id="c1", invoice_id="inv1")
     ctx = new_context(browser, mock); pg = ctx.new_page(); pg.goto(f"{BASE}/dashboard/")
     pg.wait_for_url(re.compile(r"#/invoices/inv1"), timeout=8000); pg.wait_for_selector(".sidebar")
@@ -213,6 +214,48 @@ with sync_playwright() as p:
     check("H8 in live mode there is no test-mode notice", pg.locator("[data-testmode]").count() == 0); ctx.close()
     mock = Mock(); mock.payment_mode = "sandbox"; ctx = new_context(browser, mock); pg = ctx.new_page(); pg.goto(f"{BASE}/dashboard/#/invoices/i1"); pg.wait_for_selector("h1")
     check("H9 a paid invoice never shows the notice or a Pay button", pg.locator("[data-testmode]").count() == 0 and pg.locator("[data-pay]").count() == 0); ctx.close()
+    # ---------- I. invoices as documents, and the account/login flows ----------
+    mock = Mock(); mock.db["invoices"][0].update(id="i9", number="INV-2026-0009", status="sent", paid_at=None, total_cents=10000, subtotal_cents=10000, due_date=day(-5))
+    mock.db["invoice_items"] = [dict(id="ix", invoice_id="i9", description="Care plan", quantity=2, unit_price_cents=5000, position=0)]
+    mock.db["payments"] = [dict(id="px", invoice_id="i9", amount_cents=4000, currency="USD", status="paid", paid_at=iso(-1), method="bank_transfer", created_at=iso(-1))]
+    ctx = new_context(browser, mock); pg = ctx.new_page(); errs = []; watch(pg, errs)
+    pg.goto(f"{BASE}/dashboard/"); pg.wait_for_selector(".sidebar"); goto(pg, "invoices"); t = txt(pg)
+    check("I1 invoice list shows what is really owing after a part payment", "Outstanding: $60.00" in t and "$60.00 still due" in t, t[:300])
+    goto(pg, "invoices", "i9"); pg.wait_for_selector("#view .inv-doc"); t = txt(pg)
+    check("I2 an open invoice shows balance due, how to pay and the sign-in address", "$60.00" in t and "paid to date" in t.lower() and "how to pay" in t.lower() and "EcoCash: 0781 053 299" in t and "/login.html" in t, t[:400])
+    check("I3 payments are listed with their method", "bank transfer" in t.lower())
+    pg.emulate_media(media="print")
+    chrome_hidden = all(not pg.is_visible(s) for s in [".sidebar", ".bottomnav", "[data-print]", ".topbar"])
+    bg = pg.evaluate("getComputedStyle(document.querySelector('.inv-doc')).backgroundColor"); page_bg = pg.evaluate("getComputedStyle(document.body).backgroundColor")
+    check("I4 printing hides the app and leaves a white page with the invoice", chrome_hidden and pg.is_visible(".inv-doc") and page_bg == "rgb(255, 255, 255)", f"{chrome_hidden} {page_bg}")
+    pdf = pg.pdf(format="A4", prefer_css_page_size=True, print_background=True)
+    check("I5 the invoice renders to a one-page A4 PDF", pdf[:4] == b"%PDF" and len(re.findall(rb"/Type\s*/Page[^s]", pdf)) == 1, str(len(re.findall(rb"/Type\s*/Page[^s]", pdf))))
+    open(os.path.join(SHOTS, "invoice-print.pdf"), "wb").write(pdf)
+    pg.emulate_media(media="screen")
+    pg.evaluate("() => { window.__titles = []; window.print = () => { window.__titles.push(document.title); }; }"); pg.click("[data-print]")
+    check("I6 the print dialog opens with a descriptive file name", pg.evaluate("window.__titles") == ["Invoice INV-2026-0009 - Arikho Suites"], str(pg.evaluate("window.__titles")))
+    real = [e for e in errs if "404" not in e]; check("I7 no JS errors on the invoice screens", not real, "; ".join(real)); ctx.close()
+
+    mock = Mock(); mock.no_issuer = True; ctx = new_context(browser, mock); pg = ctx.new_page(); pg.goto(f"{BASE}/dashboard/"); pg.wait_for_selector(".sidebar"); goto(pg, "invoices", "i1"); pg.wait_for_selector("#view .inv-doc")
+    check("I8 if the business details can't be loaded the invoice still prints with sensible defaults", "SXI Digital" in txt(pg) and "sxidigital.sol@gmail.com" in txt(pg)); ctx.close()
+
+    mock = Mock(); mock.authed = False; mock.unconfirmed = True; ctx = new_context(browser, mock, authed=False); pg = ctx.new_page(); pg.goto(f"{BASE}/login.html")
+    pg.fill("#email", "rudo@arikhosuites.co.zw"); pg.fill("#password", mock.good_password); pg.click("#submit"); pg.wait_for_selector("#resend")
+    check("I9 an unconfirmed email is explained, not reported as a wrong password", "isn't confirmed" in pg.inner_text("#msg") and "Incorrect" not in pg.inner_text("#msg"))
+    pg.click("#resend"); wait_for(pg, lambda: any(c[0] == "resend" for c in mock.calls))
+    check("I10 the confirmation email can be sent again from the login page", any(c[0] == "resend" and c[1]["type"] == "signup" for c in mock.calls))
+    pg.click("#pw-toggle"); check("I11 the password can be shown and hidden", pg.get_attribute("#password", "type") == "text"); ctx.close()
+
+    mock = Mock(); mock.user = lambda: dict(id="u1", aud="authenticated", role="authenticated", email="rudo@arikhosuites.co.zw", app_metadata={}, user_metadata=dict(must_change_password=True), created_at=iso(-300))
+    ctx = new_context(browser, mock); pg = ctx.new_page(); pg.goto(f"{BASE}/dashboard/"); pg.wait_for_url(re.compile(r"reset-password\.html\?first=1"), timeout=8000)
+    pg.wait_for_selector("#reset-form:not([hidden])")
+    check("I12 a temporary password must be changed before the dashboard opens", "Choose your own password" in pg.inner_text("h1"))
+    pg.fill("#pw", "a-brand-new-passphrase"); pg.fill("#pw2", "a-brand-new-passphrase"); pg.click("#submit"); pg.wait_for_url(re.compile(r"/dashboard/"), timeout=8000)
+    check("I13 after choosing a password they go straight to their dashboard", "/dashboard/" in pg.url); ctx.close()
+    mock = Mock(); mock.authed = False; ctx = new_context(browser, mock, authed=False); pg = ctx.new_page(); pg.goto(f"{BASE}/reset-password.html")
+    pg.wait_for_selector("#invalid:not([hidden])", timeout=8000)
+    check("I14 an expired reset link says what to do next", "Forgot password" in pg.inner_text("#invalid")); ctx.close()
+
 
     # ---------- empty / error states ----------
     mock = Mock()

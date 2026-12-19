@@ -8,6 +8,7 @@ export function adminError(e) {
   if (/duplicate key|already exists/i.test(m)) return "That value already exists. It must be unique.";
   if (/foreign key|still referenced/i.test(m)) return "Other records still depend on this one, so it can't be removed.";
   if (/row-level security|permission denied/i.test(m)) return "You don't have permission to do that.";
+  if (/could not find the function|schema cache/i.test(m)) return "The database is missing an update. Run the newest file in supabase/migrations, then try again.";
   if (/violates check constraint/i.test(m)) return "One of the values isn't allowed. Please check the form.";
   return m.length > 220 ? "Something went wrong. Please try again." : m || "Something went wrong.";
 }
@@ -162,7 +163,8 @@ export async function callAdminFn(body) {
     let msg = error.message;
     try { const j = await error.context.json(); msg = j.error || j.message || msg; } catch { /* keep default */ }
     if (/requested function was not found|failed to send|failed to fetch|networkerror/i.test(String(msg))) msg = "The login service isn't set up yet. Deploy the admin-users function (see README → Login service).";
-    throw new Error(msg);
+    const e = new Error(msg); try { e.code = (await error.context.clone().json()).code; } catch { /* no code */ }
+    throw e;
   }
   if (data?.error) throw new Error(data.error);
   return data;
